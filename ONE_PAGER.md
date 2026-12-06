@@ -55,6 +55,20 @@ WattWise is a single-file, zero-dependency local control plane (`http://127.0.0.
 
 ---
 
+## 5. Public Core vs. Telemetry Partner Roadmap (v2.0+)
+
+| Capability | Public v1.0 Core | v2.0+ Founding & Telemetry Partner Exclusives |
+|---|---|---|
+| **Phase-Aware NVML Control** | Single-GPU sub-2ms Prefill/Decode proxy | **Multi-GPU Prefill/Decode Disaggregation & Mixed-GPU Fleet Balancing** |
+| **Calibration & Telemetry** | Auto-calibration, live ROI calculator, thermal watchdog, Prometheus `/metrics`, Zero-PII exporter | **Predictive GPU Failure & XID Pre-Emption** (trained on anonymized fleet telemetry) |
+| **Model Efficiency** | Fixed model endpoint pass-through | **SLA-Aware Dynamic Model/Quantization Routing** (+2–4× stacked Tok/W) |
+| **Facility & Power Integration** | Static 15A/20A circuit budgeting | **Rack/Building Circuit & Utility Peak-Tariff Demand-Response Orchestrator** |
+| **Hardware Support** | NVIDIA GPUs (NVML) | **Cross-Vendor Silicon Support** (NVIDIA + AMD ROCm) |
+
+> **Zero-PII Guarantee:** WattWise never collects prompts, documents, hostnames, or business data. Partners can run `python wattwise.py --export-telemetry` to inspect every byte of `wattwise_hardware_telemetry.json` before sharing anonymized silicon/power/thermal telemetry in exchange for priority access to v2.0+ releases, custom SKU tuning, and category exclusivity.
+
+---
+
 ## Founding Partner Program & Commercial / OEM Licensing
 
 This repository is released for **non-commercial evaluation and reproducible benchmarking** so engineering teams can verify these numbers on their own GPUs in 60 seconds.

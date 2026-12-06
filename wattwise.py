@@ -65,6 +65,7 @@ class GPU:
             draw = self.read_power_w()
             return {
                 "name": "Simulated NVIDIA RTX 5070", "simulate": True,
+                "driver_version": "570.00-sim",
                 "power_w": round(draw, 1), "limit_w": self.sim_pl,
                 "min_w": 175.0, "max_w": 300.0, "default_w": 250.0,
                 "temp_c": round(32.0 + (draw / 250.0) * 38.0, 1),
@@ -73,7 +74,7 @@ class GPU:
             }
         fields = (
             "name,power.draw,power.limit,power.min_limit,power.max_limit,"
-            "power.default_limit,temperature.gpu,utilization.gpu,memory.used,memory.total,clocks.gr"
+            "power.default_limit,temperature.gpu,utilization.gpu,memory.used,memory.total,clocks.gr,driver_version"
         )
         out = subprocess.check_output(
             ["nvidia-smi", f"--id={self.idx}", f"--query-gpu={fields}", "--format=csv,noheader,nounits"],
@@ -82,6 +83,7 @@ class GPU:
         parts = [p.strip() for p in out.split(",")]
         return {
             "name": parts[0], "simulate": False,
+            "driver_version": parts[11] if len(parts) > 11 else "unknown",
             "power_w": _float(parts[1]), "limit_w": _float(parts[2], 250.0),
             "min_w": _float(parts[3], 175.0), "max_w": _float(parts[4], 300.0),
             "default_w": _float(parts[5], _float(parts[4], 250.0)),
@@ -383,6 +385,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:7px;borde
     <button class="pri" onclick="bench(true)">Run LIVE A/B (100ms Sampler)</button>
     <button class="acc" onclick="runSweep()">Auto-Sweep Efficiency Knee</button>
     <button onclick="bench(false)">Simulated A/B</button>
+    <button onclick="exportTelemetry()">Export Zero-PII Hardware Profile</button>
     <div id="msg">Ready.</div>
   </div>
   <div class="card"><h3 style="margin-top:0">A/B Proof (Equal Concurrency)</h3>
@@ -529,6 +532,10 @@ async function runSweep(){
   document.getElementById('msg').textContent='Sweep complete! Best: '+r.best.label+' ('+r.best.tpw+' tok/W, '+fmtPct(r.best.tpw_gain_pct)+')';
   poll();
 }
+async function exportTelemetry(){
+  const r=await (await fetch('/api/export-telemetry',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'})).json();
+  document.getElementById('msg').textContent=r.ok?('Exported Zero-PII profile -> '+r.path):('Export error: '+r.error);
+}
 poll(); calcROI(); setInterval(poll,2000);
 </script></body></html>"""
 
@@ -550,6 +557,64 @@ def update_one_pager(one_pager_path: Path, sweep: dict[str, Any]) -> None:
         one_pager_path.write_text("# WattWise Benchmark\n\n" + wrapped + "\n", encoding="utf-8")
 
 
+def export_zero_pii_telemetry(
+    gpu: GPU, last_ab: dict[str, Any] | None = None, out_path: Path | None = None
+) -> Path:
+    """Export strictly hardware-only, zero-PII silicon telemetry for Founding Partner review."""
+    info = gpu.read()
+    base_dir = Path(__file__).resolve().parent
+    target = out_path or (base_dir / "wattwise_hardware_telemetry.json")
+    profile_path = base_dir / "wattwise_profile.json"
+    calibrated: dict[str, Any] | None = None
+    if profile_path.exists():
+        try:
+            raw_p = json.loads(profile_path.read_text(encoding="utf-8"))
+            calibrated = {
+                "model": raw_p.get("model"),
+                "knee_mhz": raw_p.get("knee_mhz"),
+                "max_sm_clock_mhz": raw_p.get("max_sm_clock_mhz"),
+                "best_tpw": raw_p.get("best_tpw"),
+                "best_watts": raw_p.get("best_watts"),
+                "points": raw_p.get("points", []),
+            }
+        except Exception:
+            calibrated = None
+
+    ab_summary: dict[str, Any] | None = None
+    if last_ab and "baseline" in last_ab and "wattwise" in last_ab:
+        ab_summary = {
+            "mode": last_ab.get("mode"),
+            "baseline_watts": last_ab["baseline"].get("watts"),
+            "wattwise_watts": last_ab["wattwise"].get("watts"),
+            "baseline_tpw": last_ab["baseline"].get("tpw"),
+            "wattwise_tpw": last_ab["wattwise"].get("tpw"),
+            "tpw_gain_pct": last_ab.get("tpw_gain_pct"),
+            "power_save_pct": last_ab.get("power_save_pct"),
+        }
+
+    payload = {
+        "schema_version": "1.0",
+        "pii_guarantee": "ZERO PII: hardware metrics only — no prompts, no hostnames, no IPs, no business data",
+        "exported_at_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "gpu": {
+            "name": info["name"],
+            "driver_version": info.get("driver_version", "unknown"),
+            "vram_total_mb": info["mem_total_mb"],
+            "power_min_w": info["min_w"],
+            "power_default_w": info["default_w"],
+            "power_max_w": info["max_w"],
+            "active_power_limit_w": info["limit_w"],
+            "idle_or_current_power_w": info["power_w"],
+            "temp_c": info["temp_c"],
+            "sm_clock_mhz": info.get("clock_mhz", 0),
+        },
+        "calibrated_efficiency_profile": calibrated,
+        "latest_ab_deltas": ab_summary,
+    }
+    target.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    return target
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="WattWise Portable Console & Efficiency Sweep")
     p.add_argument("--port", type=int, default=8080)
@@ -557,6 +622,7 @@ def main() -> None:
     p.add_argument("--simulate", action="store_true")
     p.add_argument("--no-browser", action="store_true")
     p.add_argument("--sweep", action="store_true", help="Run CLI core-clock efficiency sweep and exit")
+    p.add_argument("--export-telemetry", action="store_true", help="Export zero-PII hardware telemetry JSON and exit")
     p.add_argument("--endpoint", type=str, default="http://localhost:11434/v1/completions")
     p.add_argument("--model", type=str, default="llama3.1:8b")
     p.add_argument("--batch", type=int, default=4)
@@ -565,6 +631,11 @@ def main() -> None:
     p.add_argument("--update-one-pager", action="store_true", help="Write sweep table into ONE_PAGER.md")
     args = p.parse_args()
     gpu = GPU(idx=args.gpu, simulate=args.simulate)
+
+    if args.export_telemetry:
+        out = export_zero_pii_telemetry(gpu)
+        print(f"Exported Zero-PII hardware telemetry -> {out}")
+        return
 
     if args.sweep:
         ep = "" if args.simulate else args.endpoint
@@ -577,6 +648,8 @@ def main() -> None:
             update_one_pager(op, sweep)
             print(f"Updated {op}")
         return
+
+    last_ab_state: dict[str, Any] = {"data": None}
 
     class H(BaseHTTPRequestHandler):
         def _json(self, obj: Any, code: int = 200) -> None:
@@ -618,9 +691,16 @@ def main() -> None:
                         body.get("model", "llama3.1:8b"),
                         int(body.get("batch", 4)),
                     )
+                    last_ab_state["data"] = res
                     self._json(res)
                 except Exception as e:
                     self._json({"error": str(e)}, 500)
+            elif self.path == "/api/export-telemetry":
+                try:
+                    out = export_zero_pii_telemetry(gpu, last_ab=last_ab_state["data"])
+                    self._json({"ok": True, "path": str(out)})
+                except Exception as e:
+                    self._json({"ok": False, "error": str(e)}, 500)
             elif self.path == "/api/sweep":
                 try:
                     res = run_sweep(
