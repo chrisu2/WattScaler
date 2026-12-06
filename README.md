@@ -84,7 +84,8 @@ python wattwise_proxy.py --knee 1500
 - `nvml_ctrl.py` — Zero-dependency `ctypes` wrapper for `nvml.dll` / `libnvidia-ml.so.1` (power, temp, SM clock, sub-ms lock/unlock).
 - `wattwise_proxy.py` — Phase-aware HTTP streaming proxy (`:11435` → Ollama `:11434`), `--calibrate` auto-calibration, thermal watchdog, Prometheus `/metrics`, `/wattwise/stats`, and `--phase-bench` 3-way RAG harness.
 - `wattwise.py` — Single-file local web dashboard (`:8080`) with live telemetry, power-cap & core-clock sliders, **Fleet & Facility ROI Calculator**, and `--sweep` CLI.
-- `DEPLOY_APPLIANCE.md` — **[Turnkey 10-Minute On-Premise Appliance Deployment Guide](DEPLOY_APPLIANCE.md)** (3 hardware blueprints, Open WebUI setup, Windows Service & Linux `systemd` units).
+- `DEPLOY_APPLIANCE.md` — **[Turnkey 10-Minute On-Premise Appliance Deployment Guide](DEPLOY_APPLIANCE.md)** (late-2026 hardware blueprints, Open WebUI setup, Windows Service & Linux `systemd` units).
+- `CLIENT_INTAKE_AND_SOW.md` — **[10-Minute Client Intake, Pass-Through Hardware Tiers & Low-Touch SOW](CLIENT_INTAKE_AND_SOW.md)** (MSP / integrator scoping & commercial pricing).
 - `ONE_PAGER.md` — Technical partner & OEM benchmark brief.
 
 ---

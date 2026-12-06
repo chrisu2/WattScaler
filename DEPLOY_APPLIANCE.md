@@ -10,11 +10,14 @@ A standard North American **15A / 120V circuit** has a **1,440 W** safe continuo
 
 Using our verified RTX 5070 numbers (**Stock:** `210.7 W` RAG / `250 W` TDP vs. **WattWise Phase-Aware:** `131.8 W` RAG / `92.3 W` decode):
 
-| Blueprint | Hardware | Stock Peak Draw (incl. ~150 W host) | WattWise Active Draw | Circuit Fit | Ideal Use Case |
-|---|---|---:|---:|---|---|
-| **1. Clinic / Office Quiet Box** | 1× RTX 5070 (12 GB) + mini-tower | ~400 W | **~240–280 W** | Fits on shared 15A office circuit with PCs & printers | HIPAA-local dictation, EMR summaries, quiet patient areas |
-| **2. Warehouse Dual-GPU Edge Box** | 2× RTX 5070 (24 GB total) + workstation | ~650 W | **~335–415 W** | Fits cleanly on a single 15A circuit alongside barcode/WMS gear | Shift log RAG, vision/OCR, cold-chain anomaly alerts |
-| **3. Department 4-GPU Server** | 4× RTX 5070 (48 GB total) + 2U/4U chassis | ~1,150–1,200 W (tripping risk with spikes) | **~520–680 W** | **2× servers** fit on a single 15A circuit (or 4U rack on 20A) | Multi-team local LLM, private code/doc assistant |
+| Blueprint | Hardware | Est. Direct HW Cost (Late 2026 Pass-Through) | Stock Peak Draw (incl. ~150 W host) | WattWise Active Draw | Circuit Fit | Ideal Use Case |
+|---|---|---:|---:|---:|---|---|
+| **0. Existing GPU Retrofit** | Existing NVIDIA GPUs (RTX / L40S / H100) | **$0 HW Capex** | Varies | **-37% to -50% active GPU W** | Instant headroom | Immediate power, heat & noise reduction |
+| **1. Clinic / Office Quiet Box** | 1× RTX 5070 / 5070 Ti, 32–64 GB DDR5 | **$2,500 – $4,500** | ~400 W | **~240–280 W** | Fits on shared 15A office circuit | HIPAA-local dictation, EMR summaries |
+| **2. Warehouse Edge Node** | 2× RTX 5090 or 2× L40S, 128 GB RAM | **$18,000 – $28,000** | ~750–900 W | **~450–580 W** | Fits cleanly on a single 15A circuit | Shift log RAG, vision/OCR, WMS alerts |
+| **3. Enterprise Dept Server** | 4× L40S, 256–512 GB ECC DDR5 | **$50,000 – $70,000** | ~1,350–1,550 W | **~850–1,050 W** | Fits comfortably on 15A/20A rack | Multi-team local LLM, 70B models |
+
+*All new hardware is procured directly from Dell/Supermicro/distributors (pass-through); see [CLIENT_INTAKE_AND_SOW.md](CLIENT_INTAKE_AND_SOW.md) for intake and SOW terms.*
 
 ---
 
