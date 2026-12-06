@@ -1,6 +1,8 @@
 # WattWise
 
-**Bypassing NVIDIA's 175W power-limit floor with sub-2ms NVML phase-aware clock switching (Prefill vs Decode) — zero dependencies, zero changes to Ollama/vLLM.**
+**3-State Dual-Knee NVML Controller (`2250 / 1500 MHz`, `1.59 ms` native switching) — zero dependencies, zero changes to Ollama/vLLM.**
+
+> **Breakthrough on RTX 5070 (`llama3.1:8b`):** WattWise Dual-Knee uses **less total energy (`415.0 J`) than even Static `1500 MHz` (`436.5 J`)** while cutting TTFT latency penalty by **5.6×** (`+9.9%` vs. `+55.6%`), and delivers **4× the dollar and heat savings of `nvidia-smi -pl`** (`-50.4%` active power, `+58–62%` tok/W on batched decode).
 
 ---
 
@@ -40,7 +42,16 @@ Standard `nvidia-smi -pl 175` only saves **12.8%** power ($42/yr per GPU), where
 
 *\*System-level circuit math: including ~120 W host/CPU overhead, a 4-GPU edge box drops from ~800 W to ~460 W, fitting **3× nodes (12 GPUs)** per 15A circuit instead of **1× node (4 GPUs)**.*
 
-### 2. 3-Way Cache-Busted Long-Prompt RAG Proof (Dual-Knee `2250 / 1500 MHz`, ~2.5k in → 256 out, 50 ms NVML)
+### 2. Prefill Knee Discovery (`--sweep-prefill`, `llama3.1:8b`, ~2.5k-tok cache-busted)
+| Prefill Clock | TTFT (ms) | TTFT vs. Stock | Prefill Power | Power Saved |
+|---|---:|---:|---:|---:|
+| **Unlocked** | `924.2` | `+0.0%` | `158.7 W` | `+0.0%` |
+| **2400 MHz** | `1,040.0` | `+12.5%` | `124.5 W` | `+21.5%` |
+| **2250 MHz** ⭐ | **`1,083.4`** | `+17.2%` | **`108.7 W`** | **`+31.5%`** |
+| **2100 MHz** | `1,181.1` | `+27.8%` | `98.2 W` | `+38.1%` |
+| **1950 MHz** | `1,257.3` | `+36.0%` | `92.3 W` | `+41.9%` |
+
+### 3. 3-Way Cache-Busted Long-Prompt RAG Proof (Dual-Knee `2250 / 1500 MHz`, ~2.5k in → 256 out, 50 ms NVML)
 Per-run UUID nonce busts Ollama's KV cache on every request (`num_ctx=4096`, 3 warm runs per mode, `1.59 ms` native NVML switch):
 
 | Mode | TTFT | TTFT vs. Stock | Avg Active Power | Total Energy | Tokens/Watt | Tok/W Gain |
@@ -49,7 +60,7 @@ Per-run UUID nonce busts Ollama's KV cache on every request (`num_ctx=4096`, 3 w
 | **B. Static Lock (`1500 MHz`)** | `1,461.7 ms` | `+55.6%` | `100.5 W` | `436.5 J` | `0.8811` | `+47.0%` |
 | **C. WattWise Dual-Knee (`2250/1500 MHz`)** ⭐ | **`1,032.2 ms`** | **`+9.9%`** | **`111.1 W` (`-35.2%`)** | **`415.0 J` (`-29.2%`)** | **`0.7919`** | **`+32.1%`** |
 
-### 3. 4-User Staggered Concurrent RAG Stress (`--concurrent-stress`, Dual-Knee `2250 / 1500 MHz`, 400 ms stagger)
+### 4. 4-User Staggered Concurrent RAG Stress (`--concurrent-stress`, Dual-Knee `2250 / 1500 MHz`, 400 ms stagger)
 Proves atomic `prefill_inflight` tracking + 3-state Dual-Knee control under overlapping 2.5k-token bursts (`Peak prefill_inflight: 3`, `Final phase: IDLE`):
 
 | Mode | Avg TTFT | P95 TTFT | Agg tok/s | Avg Power | Total Energy | Tokens/Watt | P95 TTFT vs. Stock | Tok/W Gain |

@@ -19,29 +19,42 @@ WattWise is a single-file, zero-dependency local control plane (`http://127.0.0.
 
 ---
 
-## 3. Reference Hardware & Live Benchmark Results
+## 3. Verified RTX 5070 Benchmark Results (`llama3.1:8b`, `1.59 ms` Native NVML Switch)
 
-### Test Bench Hardware
-| Spec | Measured Value |
-|---|---|
-| **GPU** | NVIDIA GeForce RTX 5070 |
-| **VRAM** | 12,227 MiB (~12 GB) |
-| **Default TDP (Stock)** | 250.0 W |
-| **Allowed Power-Cap Range** | 175.0 W – 300.0 W (min = 70% of stock) |
-| **Local Inference Engine** | Ollama (`llama3.2:3b`, 2.0 GB, `http://localhost:11434/v1/completions`) |
-| **Idle Baseline** | 17.8–23.6 W · 28.5 °C · 0–2% util |
+> **Headline Breakthrough:** WattWise's **3-State Dual-Knee (`2250 / 1500 MHz`)** uses **less total energy (`415.0 J`) than even Static `1500 MHz` (`436.5 J`)** while cutting TTFT latency penalty by **5.6×** (`+9.9%` vs. `+55.6%`), and delivers **4× the dollar and heat savings of `nvidia-smi -pl`** (`-50.4%` active power, `+58–62%` tok/W on batched decode).
 
-### Live Warm A/B Benchmark (`llama3.2:3b`, Hardware-Capped via Admin PowerShell)
-*Verified with `nvidia-smi -pl 175` enforced on live RTX 5070 hardware (`Cap: 175 W`).*
+### Table 1: Stock vs. `-pl 175 W` vs. WattWise `-lgc 1200 MHz` (Batched Decode, Batch 4, `max_tokens=256`)
+| Metric | Stock (250 W Unlocked) | `-pl 175 W` Only | **WattWise `-lgc 1200 MHz`** ⭐ |
+|---|---:|---:|---:|
+| **Avg Active Power** | `169.8 W` | `145.8 W` (`-12.8%`) | **`84.2 W` (`-50.4%`)** |
+| **Tokens / Watt** | `0.5522` | `0.6431` (`+14.8%`) | **`0.8734` (`+58.2%`)** |
+| **Joules / Token** | `1.811 J` | `1.555 J` (`-12.9%`) | **`1.145 J` (`-36.8%`)** |
+| **Annual $ Saved / GPU** *(1.4 PUE, $0.16/kWh)* | — | `$42/yr` | **`$168/yr` (4× more)** |
+| **Heat Avoided / GPU** | — | `73 BTU/hr` | **`292 BTU/hr` (4× more)** |
+| **GPU Power Budget / 15A Circuit (GPU-only)** | `8 GPUs` | `9 GPUs` | **`17 GPUs` (2.1× density)** |
 
-| Metric | Stock (Batch 2, 250 W Cap) | WattWise (Batch 4, 175 W Cap) | Delta |
-|---|---|---|---|
-| **Throughput** | **49.10 tok/s** | **81.25 tok/s** | **+65.5% (+32.15 tok/s)** |
-| **Avg Power** | **88.5 W** | **167.9 W** | +89.7% (hard-capped ≤ 175 W) |
-| **Tokens / Watt** | **0.5545 tok/W** | **0.4838 tok/W** | -12.8% |
-| **P95 Latency** | **2,644.1 ms** | **3,155.3 ms** | +511.2 ms |
+### Table 2: Prefill Knee Discovery (`--sweep-prefill`, ~2.5k-tok cache-busted)
+| Prefill Clock | TTFT (ms) | TTFT vs. Stock | Prefill Power | Power Saved |
+|---|---:|---:|---:|---:|
+| **Unlocked** | `924.2` | `+0.0%` | `158.7 W` | `+0.0%` |
+| **2400 MHz** | `1,040.0` | `+12.5%` | `124.5 W` | `+21.5%` |
+| **2250 MHz** ⭐ | **`1,083.4`** | `+17.2%` | **`108.7 W`** | **`+31.5%`** |
+| **2100 MHz** | `1,181.1` | `+27.8%` | `98.2 W` | `+38.1%` |
+| **1950 MHz** | `1,257.3` | `+36.0%` | `92.3 W` | `+41.9%` |
 
-*Takeaway: `llama3.2:3b` is lightweight enough on an RTX 5070 that Batch 2 only draws 88.5 W; doubling concurrency to Batch 4 boosts throughput by **+65.5%** (`81.25 tok/s`) while WattWise's **175 W hardware cap** guarantees the GPU stays strictly under the 175 W circuit ceiling (vs. 250 W stock TDP).*
+### Table 3: Dual-Knee Single-User Long-Prompt RAG (`2250 / 1500 MHz`, ~2.5k in → 256 out, 50 ms NVML)
+| Mode | TTFT | TTFT vs. Stock | Avg Active Power | Total Energy | Tokens/Watt | Tok/W Gain |
+|---|---:|---:|---:|---:|---:|---:|
+| **A. Stock (Unlocked)** | `939.6 ms` | `0.0%` | `171.4 W` | `586.5 J` | `0.5992` | `0.0%` |
+| **B. Static Lock (`1500 MHz`)** | `1,461.7 ms` | `+55.6%` | `100.5 W` | `436.5 J` | `0.8811` | `+47.0%` |
+| **C. WattWise Dual-Knee (`2250/1500 MHz`)** ⭐ | **`1,032.2 ms`** | **`+9.9%`** | **`111.1 W` (`-35.2%`)** | **`415.0 J` (`-29.2%`)** | **`0.7919`** | **`+32.1%`** |
+
+### Table 4: Dual-Knee 4-User Staggered Concurrent RAG Stress (`2250 / 1500 MHz`, 400 ms stagger)
+| Mode | Avg TTFT | P95 TTFT | Agg tok/s | Avg Power | Total Energy | Tokens/Watt | P95 TTFT vs. Stock | Tok/W Gain |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **A. Stock (Unlocked)** | `5,289 ms` | `9,659 ms` | `77.05` | `171.9 W` | `2,285 J` | `0.4481` | `0.0%` | `0.0%` |
+| **B. Static Lock (`1500 MHz`)** | `7,763 ms` | `14,134 ms` | `55.34` | `96.8 W` | `1,791 J` | `0.5718` | `+46.3%` | `+27.6%` |
+| **C. WattWise Dual-Knee (`2250/1500 MHz`)** ⭐ | **`6,126 ms`** | **`11,231 ms`** | **`66.24`** | **`120.9 W` (`-29.7%`)** | **`1,868 J` (`-18.2%`)** | **`0.5481`** | **`+16.3%`** | **`+22.3%`** |
 
 ---
 
