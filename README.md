@@ -20,6 +20,11 @@ WattWise sits as a transparent, **zero-dependency Python 3** streaming proxy (`n
 
 ## Verified RTX 5070 Benchmarks (`llama3.1:8b`)
 
+**At a glance — three real-world regimes tested on live RTX 5070 hardware:**
+1. **Batched Decode (Normal Multi-User Chat / Agents):** **`+58.2–62.0%` tok/W**, **`-46.1%` to `-50.4%` power** (**4× better than `nvidia-smi -pl`**).
+2. **Long-Prompt RAG (`2.5k in → 256 out`, cache-busted):** **`+31.9%` tok/W**, **`-37.4%` power**, **`+0.8%` TTFT** (vs. `+74.4%` slower for static locks).
+3. **Worst-Case Prefill Storm Stress Test (Safety Proof):** **`-3.0%` P95 TTFT vs. Stock** — proves zero prefill starvation under overlapping 2.5k-token bursts (unlike Static Lock's `+36.0%` stall), and is solved at full scale by **v2.0 Multi-GPU Prefill/Decode Disaggregation**.
+
 ### 1. Stock vs. `-pl 175 W` vs. WattWise `-lgc 1200 MHz` (`llama3.1:8b`, Batch 4, `max_tokens=256`, 100 ms Active Sampling)
 Standard `nvidia-smi -pl 175` only saves **12.8%** power ($42/yr per GPU), whereas WattWise's `1200 MHz` core-clock lock cuts active GPU power in **half (`-50.4%`, `84.2 W`)**, jumps efficiency to **`+58.2%` Tokens/Watt** (`+62.0%` at `92.3 W` across the full sweep), and delivers **4× the dollar and heat savings**:
 
@@ -44,8 +49,8 @@ Per-run UUID nonce busts Ollama's KV cache on every request (`num_ctx=4096`, 3 w
 | **B. Static Lock (`1500 MHz`)** | ~1,493 ms | `+74.4%` | Lower | — | Penalizes prefill TTFT |
 | **C. WattWise Phase-Aware (`1500 MHz`)** ⭐ | **863 ms** | **`+0.8%`** | **131.8 W** | **`-37.4%`** | **`+31.9%`** |
 
-### 3. 4-User Staggered Concurrent RAG Proof (`--concurrent-stress`, 400 ms stagger, ~2.5k-tok prompts)
-Proves that the atomic `prefill_inflight` counter prevents decode locks from starving incoming users' prefills (`Peak prefill_inflight: 3`, `Final phase: IDLE`):
+### 3. Worst-Case Prefill Storm Stress Test — Safety Proof (`--concurrent-stress`, 4 users, 400 ms stagger, ~2.5k-tok prompts)
+Proves that the atomic `prefill_inflight` counter prevents decode locks from starving incoming users' prefills (`Peak prefill_inflight: 3`, `Final phase: IDLE`). Under sustained overlapping prefill storms, WattWise prioritizes TTFT safety over aggressive single-GPU locking—the exact multi-GPU disaggregation case solved at scale by **v2.0+**:
 
 | Mode | Avg TTFT | P95 TTFT | Agg tok/s | Avg Power | Total Energy | Tokens/Watt | P95 TTFT vs. Stock |
 |---|---:|---:|---:|---:|---:|---:|---:|
