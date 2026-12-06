@@ -400,9 +400,56 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:7px;borde
       <table id="sweep-tbl"><thead><tr><th>Profile</th><th>tok/s</th><th>Watts</th><th>tok/W</th><th>J/tok</th><th>Gain</th></tr></thead><tbody></tbody></table>
     </div>
   </div>
+</div>
+<div class="card" style="margin-top:14px">
+  <h3 style="margin-top:0">Fleet &amp; Facility ROI Calculator (Live $/Heat/Circuit Impact)</h3>
+  <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:end;margin-bottom:12px">
+    <div>
+      <label style="font-size:12px;color:#8fa3bf;display:block">GPU Count</label>
+      <input id="roi-gpus" type="text" value="1" style="width:70px;display:inline-block" oninput="calcROI()">
+      <button onclick="setGpus(1)">1</button><button onclick="setGpus(8)">8</button><button onclick="setGpus(64)">64</button><button onclick="setGpus(500)">500</button>
+    </div>
+    <div>
+      <label style="font-size:12px;color:#8fa3bf;display:block">Electricity ($/kWh)</label>
+      <input id="roi-rate" type="text" value="0.16" style="width:80px" oninput="calcROI()">
+    </div>
+    <div>
+      <label style="font-size:12px;color:#8fa3bf;display:block">Cooling PUE</label>
+      <select id="roi-pue" onchange="calcROI()" style="background:#182133;color:#e6edf7;border:1px solid #253047;padding:8px;border-radius:8px;margin:5px 0">
+        <option value="1.0">1.0 (Office / Edge)</option>
+        <option value="1.4" selected>1.4 (Datacenter)</option>
+      </select>
+    </div>
+  </div>
+  <div class="grid" style="margin:0">
+    <div class="card"><div class="k">Annual $ Saved</div><div class="v g" id="roi-usd">$--</div><div class="s" id="roi-wsaved">Based on 79W saved/GPU</div></div>
+    <div class="card"><div class="k">Heat Avoided</div><div class="v" id="roi-btu">-- BTU/hr</div><div class="s">watts_saved × 3.412</div></div>
+    <div class="card"><div class="k">GPUs / 15A Circuit</div><div class="v" id="roi-circ">-- vs --</div><div class="s">1,440W safe continuous load</div></div>
+    <div class="card"><div class="k">Circuits / Capex Saved</div><div class="v g" id="roi-capex">--</div><div class="s">Est. $1,200/dedicated 15A drop</div></div>
+  </div>
 </div></div>
 <script>
-let maxW=300, minW=175, defW=250, init=false;
+let maxW=300, minW=175, defW=250, init=false, roiBaseW=210.7, roiOptW=131.8;
+function setGpus(n){document.getElementById('roi-gpus').value=n; calcROI();}
+function calcROI(){
+  const gpus=Math.max(1,parseFloat(document.getElementById('roi-gpus').value)||1);
+  const rate=Math.max(0.01,parseFloat(document.getElementById('roi-rate').value)||0.16);
+  const pue=parseFloat(document.getElementById('roi-pue').value)||1.0;
+  const savedPerGpu=Math.max(1, roiBaseW-roiOptW);
+  const totalSavedW=savedPerGpu*gpus;
+  const annualUsd=(totalSavedW/1000.0)*24*365*rate*pue;
+  const btuHr=totalSavedW*3.412;
+  const stockPer15A=Math.max(1,Math.floor(1440/Math.max(roiBaseW,1)));
+  const wwPer15A=Math.max(1,Math.floor(1440/Math.max(roiOptW,1)));
+  const stockCircuits=Math.ceil(gpus/stockPer15A);
+  const wwCircuits=Math.ceil(gpus/wwPer15A);
+  const circSaved=Math.max(0, stockCircuits-wwCircuits);
+  document.getElementById('roi-usd').textContent='$'+Math.round(annualUsd).toLocaleString()+'/yr';
+  document.getElementById('roi-wsaved').textContent=savedPerGpu.toFixed(1)+'W saved/GPU ('+roiBaseW.toFixed(0)+'W→'+roiOptW.toFixed(0)+'W)';
+  document.getElementById('roi-btu').textContent=Math.round(btuHr).toLocaleString()+' BTU/hr';
+  document.getElementById('roi-circ').textContent=wwPer15A+' vs '+stockPer15A;
+  document.getElementById('roi-capex').textContent=circSaved+' drops ($'+(circSaved*1200).toLocaleString()+')';
+}
 function plLbl(){document.getElementById('pl-lbl').textContent=document.getElementById('pl-s').value+' W'}
 function clkLbl(){const v=parseInt(document.getElementById('clk-s').value,10);document.getElementById('clk-lbl').textContent=v>0?(v+' MHz'):'Unlocked'}
 function fmtPct(v){return (v>=0?'+':'')+v+'%'}
@@ -459,6 +506,7 @@ async function bench(useLive){
   document.getElementById('dlat').textContent=(r.wattwise.p95_ms-r.baseline.p95_ms).toFixed(1)+' ms';
   document.getElementById('tpw').textContent=r.wattwise.tpw; document.getElementById('gain').textContent=fmtPct(r.tpw_gain_pct)+' vs stock';
   document.getElementById('bmode').textContent=r.mode+' · '+r.wattwise.note;
+  if(r.baseline.watts>r.wattwise.watts){roiBaseW=r.baseline.watts; roiOptW=r.wattwise.watts; calcROI();}
   document.getElementById('msg').textContent='Benchmark complete!'; poll();
 }
 async function runSweep(){
@@ -481,7 +529,7 @@ async function runSweep(){
   document.getElementById('msg').textContent='Sweep complete! Best: '+r.best.label+' ('+r.best.tpw+' tok/W, '+fmtPct(r.best.tpw_gain_pct)+')';
   poll();
 }
-poll(); setInterval(poll,2000);
+poll(); calcROI(); setInterval(poll,2000);
 </script></body></html>"""
 
 

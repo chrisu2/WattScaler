@@ -118,6 +118,18 @@ class NVMLController:
         )
         return int(mhz.value)
 
+    def get_max_sm_clock_mhz(self) -> int:
+        assert self._lib and self._initialized
+        mhz = ctypes.c_uint()
+        try:
+            self._check(
+                self._lib.nvmlDeviceGetMaxClockInfo(self._handle, ctypes.c_uint(NVML_CLOCK_SM), ctypes.byref(mhz)),
+                "nvmlDeviceGetMaxClockInfo",
+            )
+            return int(mhz.value) if mhz.value > 0 else 2400
+        except NVMLError:
+            return 2400
+
     def lock_clock(self, max_mhz: int, min_mhz: int = 210) -> float:
         """Lock GPU SM clock range [min_mhz, max_mhz]. Returns call latency in ms."""
         assert self._lib and self._initialized

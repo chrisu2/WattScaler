@@ -19,12 +19,14 @@ import time
 import urllib.parse
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 from nvml_ctrl import NVMLController, NVMLError
 
 UPSTREAM_HOST = "127.0.0.1"
 UPSTREAM_PORT = 11434
+PROFILE_PATH = Path(__file__).resolve().parent / "wattwise_profile.json"
 
 
 def _build_rag_prompt() -> str:
@@ -60,6 +62,8 @@ class PhaseController:
         self.phase = "IDLE"
         self.phase_switches = 0
         self.last_switch_ms = 0.0
+        self.last_tpw = 0.0
+        self.thermal_throttles = 0
         self._is_locked = False
 
     def _safe_unlock(self) -> None:
@@ -117,6 +121,21 @@ class PhaseController:
                 if not self._is_locked:
                     self._safe_lock()
 
+    def step_down_thermal(self, temp_c: int, max_temp_c: int) -> None:
+        with self._lock:
+            new_knee = max(600, self.knee_mhz - 150)
+            if new_knee < self.knee_mhz:
+                old_knee = self.knee_mhz
+                self.knee_mhz = new_knee
+                self.thermal_throttles += 1
+                print(
+                    f"[ThermalWatchdog] GPU {temp_c}C >= {max_temp_c}C: "
+                    f"stepping decode clock {old_knee} -> {new_knee} MHz",
+                    flush=True,
+                )
+                if self._is_locked or self.phase == "DECODE":
+                    self._safe_lock()
+
     def stats(self) -> dict[str, Any]:
         with self._lock:
             return {
@@ -128,8 +147,65 @@ class PhaseController:
                 "power_w": round(self.nvml.get_power_w(), 2),
                 "temp_c": self.nvml.get_temp_c(),
                 "phase_switches": self.phase_switches,
+                "thermal_throttles": self.thermal_throttles,
+                "tokens_per_watt": round(self.last_tpw, 4),
                 "last_switch_ms": round(self.last_switch_ms, 3),
             }
+
+    def prometheus_metrics(self) -> str:
+        s = self.stats()
+        lines = [
+            "# HELP wattwise_gpu_power_watts Live NVIDIA GPU power draw in watts",
+            "# TYPE wattwise_gpu_power_watts gauge",
+            f"wattwise_gpu_power_watts {s['power_w']}",
+            "# HELP wattwise_gpu_temp_celsius Live NVIDIA GPU temperature in Celsius",
+            "# TYPE wattwise_gpu_temp_celsius gauge",
+            f"wattwise_gpu_temp_celsius {s['temp_c']}",
+            "# HELP wattwise_sm_clock_mhz Live NVIDIA GPU SM clock in MHz",
+            "# TYPE wattwise_sm_clock_mhz gauge",
+            f"wattwise_sm_clock_mhz {s['sm_clock_mhz']}",
+            "# HELP wattwise_phase_switches_total Total NVML prefill/decode clock switches",
+            "# TYPE wattwise_phase_switches_total counter",
+            f"wattwise_phase_switches_total {s['phase_switches']}",
+            "# HELP wattwise_tokens_per_watt Most recent measured inference tokens per watt",
+            "# TYPE wattwise_tokens_per_watt gauge",
+            f"wattwise_tokens_per_watt {s['tokens_per_watt']}",
+            "# HELP wattwise_thermal_throttles_total Total thermal watchdog step-downs",
+            "# TYPE wattwise_thermal_throttles_total counter",
+            f"wattwise_thermal_throttles_total {s['thermal_throttles']}",
+        ]
+        return "\n".join(lines) + "\n"
+
+
+class ThermalWatchdog:
+    """Polls GPU temperature every 2s and steps down decode clock by 150 MHz if >= max_temp_c."""
+
+    def __init__(self, ctrl: PhaseController, max_temp_c: int = 78, interval_s: float = 2.0) -> None:
+        self.ctrl = ctrl
+        self.max_temp_c = max_temp_c
+        self.interval_s = interval_s
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                t = self.ctrl.nvml.get_temp_c()
+                if t >= self.max_temp_c:
+                    self.ctrl.step_down_thermal(t, self.max_temp_c)
+            except Exception:
+                pass
+            self._stop.wait(self.interval_s)
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=2.0)
 
 
 def _chunk_has_token(line: bytes) -> bool:
@@ -170,6 +246,14 @@ def make_proxy_server(
                 data = json.dumps(ctrl.stats()).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            if self.path == "/metrics":
+                data = ctrl.prometheus_metrics().encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 self.wfile.write(data)
@@ -389,31 +473,125 @@ def run_phase_benchmark(gpu_idx: int, model: str, knee_mhz: int, max_tokens: int
             )
 
 
+def run_calibrate(gpu_idx: int, model: str, max_tokens: int = 128) -> dict[str, Any]:
+    with NVMLController(gpu_idx) as nvml:
+        name = nvml.get_name()
+        max_clk = nvml.get_max_sm_clock_mhz()
+        # Build 4-5 candidate clock points within the GPU's supported range
+        candidates: list[int | None] = [None]
+        for mhz in (1800, 1500, 1200, 900):
+            if mhz < max_clk:
+                candidates.append(mhz)
+        print(f"Calibrating GPU {gpu_idx}: {name} (max SM={max_clk} MHz, model={model})")
+        can_lock = True
+        try:
+            nvml.unlock_clock()
+        except NVMLError as e:
+            can_lock = False
+            print(f"Note: NVML clock lock unavailable ({e}); running read-only calibration.")
+
+        try:
+            _stream_completion(UPSTREAM_HOST, UPSTREAM_PORT, model, _build_rag_prompt(), 16)
+        except Exception as e:
+            print(f"Warning: warmup failed ({e})")
+
+        points: list[dict[str, Any]] = []
+        try:
+            for clk in candidates:
+                if can_lock:
+                    if clk is None:
+                        nvml.unlock_clock()
+                    else:
+                        nvml.lock_clock(clk, 210)
+                    time.sleep(0.2)
+                sampler = NVMLPowerSampler(nvml, interval_s=0.05)
+                sampler.start()
+                try:
+                    m = _stream_completion(UPSTREAM_HOST, UPSTREAM_PORT, model, _build_rag_prompt(), max_tokens)
+                finally:
+                    avg_w = sampler.stop()
+                tpw = m["decode_tps"] / max(avg_w, 1e-6)
+                lbl = f"{clk} MHz" if clk else "Stock"
+                print(f"  [{lbl:>8}] decode={m['decode_tps']:.1f} tok/s | avg={avg_w:.1f} W | {tpw:.4f} tok/W")
+                points.append({
+                    "clock_mhz": clk,
+                    "label": lbl,
+                    "decode_tps": round(m["decode_tps"], 2),
+                    "avg_watts": round(avg_w, 1),
+                    "tpw": round(tpw, 4),
+                })
+                if not can_lock:
+                    break
+        finally:
+            if can_lock:
+                nvml.unlock_clock()
+
+        locked_pts = [pt for pt in points if pt["clock_mhz"] is not None]
+        best = max(locked_pts, key=lambda x: x["tpw"]) if locked_pts else points[0]
+        knee = int(best["clock_mhz"] or 1500)
+        profile = {
+            "gpu": name,
+            "gpu_index": gpu_idx,
+            "max_sm_clock_mhz": max_clk,
+            "model": model,
+            "knee_mhz": knee,
+            "best_tpw": best["tpw"],
+            "best_watts": best["avg_watts"],
+            "calibrated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "points": points,
+        }
+        PROFILE_PATH.write_text(json.dumps(profile, indent=2), encoding="utf-8")
+        print(f"Saved optimal efficiency knee ({knee} MHz, {best['tpw']} tok/W) -> {PROFILE_PATH}")
+        return profile
+
+
+def _load_saved_knee(default_knee: int) -> int:
+    if PROFILE_PATH.exists():
+        try:
+            data = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
+            if data.get("knee_mhz"):
+                return int(data["knee_mhz"])
+        except Exception:
+            pass
+    return default_knee
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="WattWise Phase-Aware NVML Streaming Proxy")
     p.add_argument("--gpu", type=int, default=0)
     p.add_argument("--port", type=int, default=11435)
-    p.add_argument("--knee", type=int, default=1500, help="Decode core-clock lock MHz")
+    p.add_argument("--knee", type=int, default=None, help="Decode core-clock lock MHz (auto-loads wattwise_profile.json if omitted)")
+    p.add_argument("--max-temp", type=int, default=78, help="Thermal watchdog threshold in Celsius")
+    p.add_argument("--calibrate", action="store_true", help="Auto-calibrate GPU efficiency knee and save wattwise_profile.json")
     p.add_argument("--phase-bench", action="store_true", help="Run 3-way A/B/C RAG benchmark")
     p.add_argument("--model", type=str, default="llama3.1:8b")
     p.add_argument("--max-tokens", type=int, default=256)
     p.add_argument("--runs", type=int, default=3)
     args = p.parse_args()
 
+    if args.calibrate:
+        run_calibrate(args.gpu, args.model, max_tokens=min(args.max_tokens, 128))
+        return
+
+    knee = args.knee if args.knee is not None else _load_saved_knee(1500)
+
     if args.phase_bench:
-        run_phase_benchmark(args.gpu, args.model, args.knee, args.max_tokens, args.runs)
+        run_phase_benchmark(args.gpu, args.model, knee, args.max_tokens, args.runs)
         return
 
     with NVMLController(args.gpu) as nvml:
-        ctrl = PhaseController(nvml, knee_mhz=args.knee)
+        ctrl = PhaseController(nvml, knee_mhz=knee)
+        watchdog = ThermalWatchdog(ctrl, max_temp_c=args.max_temp, interval_s=2.0)
+        watchdog.start()
         srv = make_proxy_server(ctrl, "127.0.0.1", args.port)
-        print(f"WattWise Phase-Aware Proxy listening on http://127.0.0.1:{args.port} -> Ollama :11434 (knee={args.knee} MHz)")
-        print(f"Live stats: http://127.0.0.1:{args.port}/wattwise/stats")
+        print(f"WattWise Phase-Aware Proxy listening on http://127.0.0.1:{args.port} -> Ollama :11434 (knee={knee} MHz, max_temp={args.max_temp}C)")
+        print(f"Live stats: http://127.0.0.1:{args.port}/wattwise/stats | Prometheus: http://127.0.0.1:{args.port}/metrics")
         try:
             srv.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
+            watchdog.stop()
             srv.server_close()
 
 

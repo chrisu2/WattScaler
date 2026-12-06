@@ -4,5 +4,6 @@ __pycache__/
 .venv/
 venv/
 *.log
+wattwise_profile.json
 .DS_Store
 Thumbs.db
