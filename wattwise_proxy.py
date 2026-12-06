@@ -58,6 +58,7 @@ class PhaseController:
         self.min_mhz = min_mhz
         self._lock = threading.Lock()
         self.prefill_inflight = 0
+        self.peak_prefill_inflight = 0
         self.active_requests = 0
         self.phase = "IDLE"
         self.phase_switches = 0
@@ -87,6 +88,8 @@ class PhaseController:
         with self._lock:
             self.active_requests += 1
             self.prefill_inflight += 1
+            if self.prefill_inflight > self.peak_prefill_inflight:
+                self.peak_prefill_inflight = self.prefill_inflight
             if self.phase != "PREFILL":
                 self.phase = "PREFILL"
             if self._is_locked:
@@ -556,6 +559,98 @@ def _load_saved_knee(default_knee: int) -> int:
     return default_knee
 
 
+def run_concurrent_stress(
+    gpu_idx: int, model: str, knee_mhz: int, max_tokens: int = 256, users: int = 4, stagger_s: float = 0.4
+) -> None:
+    import concurrent.futures
+    import math
+
+    def p95(vals: list[float]) -> float:
+        s = sorted(vals)
+        return s[min(len(s) - 1, max(0, int(math.ceil(0.95 * len(s))) - 1))]
+
+    with NVMLController(gpu_idx) as nvml:
+        print(f"GPU {gpu_idx}: {nvml.get_name()} | 4-User Staggered RAG Stress ({model}, knee={knee_mhz} MHz)")
+        ctrl = PhaseController(nvml, knee_mhz=knee_mhz)
+        srv = make_proxy_server(ctrl, "127.0.0.1", 11435)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+
+        try:
+            print(f"Warming up {model} (untimed, cache-busted)...")
+            _stream_completion(UPSTREAM_HOST, UPSTREAM_PORT, model, _build_rag_prompt(), 16)
+
+            modes = [
+                ("A. Stock (Unlocked)", UPSTREAM_HOST, UPSTREAM_PORT, "stock"),
+                (f"B. Static Lock ({knee_mhz} MHz)", UPSTREAM_HOST, UPSTREAM_PORT, "static"),
+                (f"C. WattWise Phase-Aware ({knee_mhz} MHz)", "127.0.0.1", 11435, "phase"),
+            ]
+            summary: list[dict[str, Any]] = []
+
+            for label, host, port, kind in modes:
+                if kind == "static":
+                    nvml.lock_clock(knee_mhz, 210)
+                else:
+                    nvml.unlock_clock()
+                ctrl.phase_switches = 0
+                ctrl.peak_prefill_inflight = 0
+                time.sleep(0.3)
+
+                def _worker(idx: int) -> dict[str, float]:
+                    time.sleep(idx * stagger_s)
+                    return _stream_completion(host, port, model, _build_rag_prompt(), max_tokens)
+
+                sampler = NVMLPowerSampler(nvml, interval_s=0.05)
+                sampler.start()
+                t0 = time.perf_counter()
+                try:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=users) as pool:
+                        results = [f.result() for f in [pool.submit(_worker, i) for i in range(users)]]
+                finally:
+                    wall_s = max(time.perf_counter() - t0, 1e-6)
+                    avg_w = sampler.stop()
+
+                ttfts = [r["ttft_ms"] for r in results]
+                total_toks = sum(r["tokens"] for r in results)
+                agg_tps = total_toks / wall_s
+                energy_j = avg_w * wall_s
+                tpw = agg_tps / max(avg_w, 1e-6)
+                ttft_str = ", ".join(f"{x:.0f}ms" for x in ttfts)
+                print(
+                    f"  [{label}] TTFTs=[{ttft_str}] | P95={p95(ttfts):.0f}ms | "
+                    f"agg={agg_tps:.1f} tok/s | avg={avg_w:.1f}W | E={energy_j:.0f}J"
+                )
+                if kind == "phase":
+                    print(
+                        f"    -> Phase switches: {ctrl.phase_switches} | "
+                        f"Peak prefill_inflight: {ctrl.peak_prefill_inflight} | Final phase: {ctrl.phase}"
+                    )
+                summary.append({
+                    "label": label,
+                    "p95_ttft_ms": p95(ttfts),
+                    "avg_ttft_ms": statistics.mean(ttfts),
+                    "agg_tps": agg_tps,
+                    "watts": avg_w,
+                    "joules": energy_j,
+                    "tpw": tpw,
+                })
+        finally:
+            srv.shutdown()
+            nvml.unlock_clock()
+
+        base = summary[0]
+        print(f"\n### 4-User Staggered Concurrent RAG Stress ({model}, 400ms stagger, ~2.5k-tok prompts, 50ms NVML)")
+        print("| Mode | Avg TTFT (ms) | P95 TTFT (ms) | Agg tok/s | Avg Active Power (W) | Total Energy (J) | Tokens/Watt | P95 TTFT vs Stock | Tok/W Gain |")
+        print("|---|---:|---:|---:|---:|---:|---:|---:|---:|")
+        for s in summary:
+            ttft_pct = ((s["p95_ttft_ms"] - base["p95_ttft_ms"]) / max(base["p95_ttft_ms"], 1e-6)) * 100.0
+            tpw_pct = ((s["tpw"] - base["tpw"]) / max(base["tpw"], 1e-6)) * 100.0
+            print(
+                f"| **{s['label']}** | {s['avg_ttft_ms']:.1f} | {s['p95_ttft_ms']:.1f} | "
+                f"{s['agg_tps']:.2f} | {s['watts']:.1f} W | {s['joules']:.1f} J | "
+                f"**{s['tpw']:.4f}** | {ttft_pct:+.1f}% | **{tpw_pct:+.1f}%** |"
+            )
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="WattWise Phase-Aware NVML Streaming Proxy")
     p.add_argument("--gpu", type=int, default=0)
@@ -564,6 +659,7 @@ def main() -> None:
     p.add_argument("--max-temp", type=int, default=78, help="Thermal watchdog threshold in Celsius")
     p.add_argument("--calibrate", action="store_true", help="Auto-calibrate GPU efficiency knee and save wattwise_profile.json")
     p.add_argument("--phase-bench", action="store_true", help="Run 3-way A/B/C RAG benchmark")
+    p.add_argument("--concurrent-stress", action="store_true", help="Run 4-user staggered concurrent RAG stress test")
     p.add_argument("--model", type=str, default="llama3.1:8b")
     p.add_argument("--max-tokens", type=int, default=256)
     p.add_argument("--runs", type=int, default=3)
@@ -577,6 +673,10 @@ def main() -> None:
 
     if args.phase_bench:
         run_phase_benchmark(args.gpu, args.model, knee, args.max_tokens, args.runs)
+        return
+
+    if args.concurrent_stress:
+        run_concurrent_stress(args.gpu, args.model, knee, args.max_tokens)
         return
 
     with NVMLController(args.gpu) as nvml:

@@ -44,6 +44,15 @@ Per-run UUID nonce busts Ollama's KV cache on every request (`num_ctx=4096`, 3 w
 | **B. Static Lock (`1500 MHz`)** | ~1,493 ms | `+74.4%` | Lower | — | Penalizes prefill TTFT |
 | **C. WattWise Phase-Aware (`1500 MHz`)** ⭐ | **863 ms** | **`+0.8%`** | **131.8 W** | **`-37.4%`** | **`+31.9%`** |
 
+### 3. 4-User Staggered Concurrent RAG Proof (`--concurrent-stress`, 400 ms stagger, ~2.5k-tok prompts)
+Proves that the atomic `prefill_inflight` counter prevents decode locks from starving incoming users' prefills (`Peak prefill_inflight: 3`, `Final phase: IDLE`):
+
+| Mode | Avg TTFT | P95 TTFT | Agg tok/s | Avg Power | Total Energy | Tokens/Watt | P95 TTFT vs. Stock |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **A. Stock (Unlocked)** | `5,411 ms` | `9,914 ms` | `75.56` | `172.1 W` | `2,332 J` | `0.4391` | `0.0%` |
+| **B. Static Lock (`1500 MHz`)** | `7,543 ms` | `13,486 ms` | `58.06` | `98.2 W` | `1,732 J` | `0.5911` | **`+36.0%` slower** |
+| **C. WattWise Phase-Aware (`1500 MHz`)** ⭐ | **`5,254 ms`** | **`9,620 ms`** | **`74.17`** | `161.3 W` | **`2,142 J`** | **`0.4598` (`+4.7%`)** | **`-3.0%` (zero starvation)** |
+
 ---
 
 ## 60-Second Reproduction (Windows / Linux + NVIDIA GPU + Ollama)
