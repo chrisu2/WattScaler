@@ -21,22 +21,21 @@ WattWise sits as a transparent, **zero-dependency Python 3** streaming proxy (`n
 ## Verified RTX 5070 Benchmarks (`llama3.1:8b`)
 
 ### 1. Core-Clock Decode Efficiency Sweep (Batch 4, `max_tokens=256`, 100 ms Active Sampling)
-Locking core clocks bypasses the RTX 5070's 175 W `-pl` floor and reaches **+62% Tokens/Watt at 92.3 W**:
+Locking core clocks bypasses the RTX 5070's 175 W `-pl` floor and reaches **+62.0% Tokens/Watt at 92.3 W**:
 
-| Profile | Avg Active Power | Tokens/Watt Gain vs. Stock | Notes |
-|---|---:|---:|---|
-| **Stock (Unlocked, 250 W TDP)** | ~200+ W | Baseline | Full dynamic boost |
-| **1500 MHz Core Lock** | ~125 W | High efficiency | Balanced decode knee |
-| **900–1200 MHz Core Lock** ⭐ | **92.3 W** | **+62% tok/W** | Bypasses 175 W `-pl` floor while preserving GDDR7 bandwidth |
+| Profile | Avg Active Power | Power Saved | Tokens/Watt Gain vs. Stock | Notes |
+|---|---:|---:|---:|---|
+| **Stock (Unlocked, 250 W TDP)** | **171.4 W** | `0.0%` | Baseline | Full dynamic boost |
+| **Efficiency Knee Core Lock** ⭐ | **92.3 W** | **`-46.1%`** | **`+62.0%` tok/W** | Bypasses 175 W `-pl` floor while keeping GDDR7 at full speed |
 
 ### 2. 3-Way Cache-Busted Long-Prompt RAG Proof (~2,500-Token Prompt, `max_tokens=256`, 50 ms NVML Sampling)
-Per-run UUID nonce busts Ollama's KV cache on every request (`num_ctx=4096`, 3 warm runs per mode):
+Per-run UUID nonce busts Ollama's KV cache on every request (`num_ctx=4096`, 3 warm runs per mode, `~1.8 ms` native NVML switch):
 
-| Mode | TTFT vs. Stock | Avg Active Power vs. Stock | Behavior |
-|---|---:|---:|---|
-| **A. Stock (Unlocked)** | `0.0%` (Baseline) | `0.0%` (Baseline) | Fast prefill, wasteful decode |
-| **B. Static Lock (`1500 MHz`)** | `+74.4%` slower | Lower power | Penalizes long-prompt TTFT |
-| **C. WattWise Phase-Aware (`1500 MHz`)** ⭐ | **`+0.8%`** (virtually identical) | **`-37.4%` avg power** | Full boost for prefill, instant `<2 ms` lock for decode |
+| Mode | TTFT | TTFT vs. Stock | Avg Active Power | Power Saved | Tok/W Gain |
+|---|---:|---:|---:|---:|---:|
+| **A. Stock (Unlocked)** | **856 ms** | `0.0%` | **210.7 W** | `0.0%` | `0.0%` |
+| **B. Static Lock (`1500 MHz`)** | ~1,493 ms | `+74.4%` | Lower | — | Penalizes prefill TTFT |
+| **C. WattWise Phase-Aware (`1500 MHz`)** ⭐ | **863 ms** | **`+0.8%`** | **131.8 W** | **`-37.4%`** | **`+31.9%`** |
 
 ---
 
