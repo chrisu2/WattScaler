@@ -1,0 +1,421 @@
+r"""WattWise Phase-Aware Streaming Proxy & 3-Way Long-Prompt RAG Benchmark.
+
+Transparent HTTP streaming proxy on http://127.0.0.1:11435 -> Ollama http://127.0.0.1:11434.
+Unlocks GPU SM clocks during compute-bound prefill and locks to knee_mhz (default 1500 MHz)
+on the first streamed token for memory-bound decode using sub-millisecond native NVML.
+
+Usage (Run PowerShell as Administrator for NVML clock locking):
+  python F:\wattwise\wattwise_proxy.py --knee 1500
+  python F:\wattwise\wattwise_proxy.py --phase-bench --model llama3.1:8b --knee 1500
+"""
+from __future__ import annotations
+
+import argparse
+import http.client
+import json
+import statistics
+import threading
+import time
+import urllib.parse
+import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+
+from nvml_ctrl import NVMLController, NVMLError
+
+UPSTREAM_HOST = "127.0.0.1"
+UPSTREAM_PORT = 11434
+
+
+def _build_rag_prompt() -> str:
+    section = (
+        "FACILITY COMPLIANCE & INVENTORY LOG ENTRY: Warehouse Sector 4B Cold-Chain HVAC unit #12 "
+        "recorded compressor draw at 11.4A on Circuit B-15A during peak afternoon dock loading. "
+        "Automated barcode scanners processed 1,482 pharmaceutical pallets under FDA 21 CFR Part 11 "
+        "audit logging with zero cloud egress permitted. Local edge inference nodes must summarize "
+        "shift anomalies, flag temperature excursions above 4.0C, verify badge access logs against "
+        "HIPAA-adjacent clinic transfer manifests, and maintain strict thermal and acoustic limits "
+        "below 175W continuous GPU power draw to avoid tripping the 15A branch breaker. "
+    )
+    # ~2,500 tokens of realistic warehouse/clinical document context with per-run cache-busting nonce
+    nonce = f"[RequestID: {uuid.uuid4().hex}]\n"
+    doc = "\n".join(f"[Record {i:02d}] {section}" for i in range(1, 29))
+    return (
+        f"{nonce}"
+        "You are an on-premise clinical warehouse operations assistant. Read the following "
+        "facility records carefully and produce a concise 5-bullet executive risk summary covering "
+        "electrical load, cold-chain compliance, and local AI power governance:\n\n"
+        f"{doc}\n\nExecutive Summary:\n"
+    )
+
+
+class PhaseController:
+    def __init__(self, nvml: NVMLController, knee_mhz: int = 1500, min_mhz: int = 210) -> None:
+        self.nvml = nvml
+        self.knee_mhz = knee_mhz
+        self.min_mhz = min_mhz
+        self._lock = threading.Lock()
+        self.prefill_inflight = 0
+        self.active_requests = 0
+        self.phase = "IDLE"
+        self.phase_switches = 0
+        self.last_switch_ms = 0.0
+        self._is_locked = False
+
+    def _safe_unlock(self) -> None:
+        try:
+            self.last_switch_ms = self.nvml.unlock_clock()
+            self._is_locked = False
+            self.phase_switches += 1
+        except NVMLError:
+            pass
+
+    def _safe_lock(self) -> None:
+        try:
+            self.last_switch_ms = self.nvml.lock_clock(self.knee_mhz, self.min_mhz)
+            self._is_locked = True
+            self.phase_switches += 1
+        except NVMLError:
+            pass
+
+    def on_request_start(self) -> None:
+        need_unlock = False
+        with self._lock:
+            self.active_requests += 1
+            self.prefill_inflight += 1
+            if self.phase != "PREFILL":
+                self.phase = "PREFILL"
+            if self._is_locked:
+                self._is_locked = False
+                need_unlock = True
+        if need_unlock:
+            # Fire unlock in parallel with forwarding to Ollama for ~0 ms TTFT overhead
+            threading.Thread(target=self._safe_unlock, daemon=True).start()
+
+    def on_first_token(self) -> None:
+        with self._lock:
+            if self.prefill_inflight > 0:
+                self.prefill_inflight -= 1
+            if self.prefill_inflight == 0 and self.active_requests > 0 and self.phase != "DECODE":
+                self.phase = "DECODE"
+                if not self._is_locked:
+                    self._safe_lock()
+
+    def on_request_end(self, saw_first_token: bool) -> None:
+        with self._lock:
+            if not saw_first_token and self.prefill_inflight > 0:
+                self.prefill_inflight -= 1
+            if self.active_requests > 0:
+                self.active_requests -= 1
+            if self.active_requests == 0:
+                if self.phase != "IDLE":
+                    self.phase = "IDLE"
+                    if self._is_locked:
+                        self._safe_unlock()
+            elif self.prefill_inflight == 0 and self.phase != "DECODE":
+                self.phase = "DECODE"
+                if not self._is_locked:
+                    self._safe_lock()
+
+    def stats(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "phase": self.phase,
+                "prefill_inflight": self.prefill_inflight,
+                "active_requests": self.active_requests,
+                "knee_mhz": self.knee_mhz,
+                "sm_clock_mhz": self.nvml.get_sm_clock_mhz(),
+                "power_w": round(self.nvml.get_power_w(), 2),
+                "temp_c": self.nvml.get_temp_c(),
+                "phase_switches": self.phase_switches,
+                "last_switch_ms": round(self.last_switch_ms, 3),
+            }
+
+
+def _chunk_has_token(line: bytes) -> bool:
+    if not line.startswith(b"data:"):
+        return False
+    payload = line[5:].strip()
+    if not payload or payload == b"[DONE]":
+        return False
+    try:
+        obj = json.loads(payload.decode("utf-8", errors="ignore"))
+        choices = obj.get("choices") or []
+        if not choices:
+            return False
+        c0 = choices[0]
+        text = c0.get("text")
+        if text:
+            return True
+        delta = c0.get("delta") or {}
+        if delta.get("content"):
+            return True
+    except Exception:
+        return False
+    return False
+
+
+def make_proxy_server(
+    ctrl: PhaseController,
+    listen_host: str = "127.0.0.1",
+    listen_port: int = 11435,
+    upstream_host: str = UPSTREAM_HOST,
+    upstream_port: int = UPSTREAM_PORT,
+) -> ThreadingHTTPServer:
+    class ProxyHandler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_GET(self) -> None:
+            if self.path == "/wattwise/stats":
+                data = json.dumps(ctrl.stats()).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            self._forward("GET")
+
+        def do_POST(self) -> None:
+            self._forward("POST")
+
+        def _forward(self, method: str) -> None:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            body = self.rfile.read(length) if length > 0 else b""
+            is_infer = method == "POST" and (
+                self.path.startswith("/v1/completions") or self.path.startswith("/v1/chat/completions")
+            )
+            saw_first_token = False
+            if is_infer:
+                ctrl.on_request_start()
+            conn = http.client.HTTPConnection(upstream_host, upstream_port, timeout=300)
+            try:
+                fwd_headers = {
+                    k: v for k, v in self.headers.items()
+                    if k.lower() not in ("host", "connection", "transfer-encoding")
+                }
+                fwd_headers["Host"] = f"{upstream_host}:{upstream_port}"
+                fwd_headers["Connection"] = "close"
+                conn.request(method, self.path, body=body, headers=fwd_headers)
+                resp = conn.getresponse()
+
+                self.send_response(resp.status, resp.reason)
+                for k, v in resp.getheaders():
+                    if k.lower() in ("transfer-encoding", "connection", "content-length"):
+                        continue
+                    self.send_header(k, v)
+                self.send_header("Connection", "close")
+                self.end_headers()
+
+                while True:
+                    line = resp.readline()
+                    if not line:
+                        break
+                    if is_infer and not saw_first_token and _chunk_has_token(line):
+                        saw_first_token = True
+                        ctrl.on_first_token()
+                    self.wfile.write(line)
+                    self.wfile.flush()
+            except Exception as e:
+                try:
+                    err = json.dumps({"error": str(e)}).encode()
+                    self.send_response(502)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(err)))
+                    self.end_headers()
+                    self.wfile.write(err)
+                except Exception:
+                    pass
+            finally:
+                conn.close()
+                if is_infer:
+                    ctrl.on_request_end(saw_first_token)
+
+        def log_message(self, *_: Any) -> None:
+            return
+
+    return ThreadingHTTPServer((listen_host, listen_port), ProxyHandler)
+
+
+class NVMLPowerSampler:
+    def __init__(self, nvml: NVMLController, interval_s: float = 0.05) -> None:
+        self.nvml = nvml
+        self.interval_s = interval_s
+        self.samples: list[float] = []
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        self.samples.clear()
+        self._stop.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True)
+        self._thread.start()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self.samples.append(self.nvml.get_power_w())
+            except Exception:
+                pass
+            self._stop.wait(self.interval_s)
+
+    def stop(self) -> float:
+        self._stop.set()
+        if self._thread:
+            self._thread.join(timeout=2.0)
+        return statistics.mean(self.samples) if self.samples else self.nvml.get_power_w()
+
+
+def _stream_completion(host: str, port: int, model: str, prompt: str, max_tokens: int) -> dict[str, float]:
+    body = json.dumps({
+        "model": model,
+        "prompt": prompt,
+        "max_tokens": max_tokens,
+        "temperature": 0.2,
+        "stream": True,
+        "options": {"num_ctx": 4096},
+    }).encode()
+    conn = http.client.HTTPConnection(host, port, timeout=300)
+    t0 = time.perf_counter()
+    t_first: float | None = None
+    tokens = 0
+    try:
+        conn.request("POST", "/v1/completions", body=body, headers={"Content-Type": "application/json"})
+        resp = conn.getresponse()
+        if resp.status != 200:
+            raise RuntimeError(f"HTTP {resp.status}: {resp.read().decode(errors='replace')}")
+        while True:
+            line = resp.readline()
+            if not line:
+                break
+            if _chunk_has_token(line):
+                if t_first is None:
+                    t_first = time.perf_counter()
+                tokens += 1
+    finally:
+        conn.close()
+    t_end = time.perf_counter()
+    ttft_s = (t_first - t0) if t_first is not None else (t_end - t0)
+    decode_s = max(t_end - (t_first or t0), 1e-6)
+    total_s = max(t_end - t0, 1e-6)
+    return {
+        "ttft_ms": ttft_s * 1000.0,
+        "decode_tps": max(tokens - 1, 1) / decode_s,
+        "total_s": total_s,
+        "tokens": float(tokens),
+    }
+
+
+def run_phase_benchmark(gpu_idx: int, model: str, knee_mhz: int, max_tokens: int, runs: int) -> None:
+    with NVMLController(gpu_idx) as nvml:
+        print(f"GPU {gpu_idx}: {nvml.get_name()}")
+        try:
+            t_l = nvml.lock_clock(knee_mhz, 210)
+            t_u = nvml.unlock_clock()
+            print(f"NVML lock_clock({knee_mhz})={t_l:.3f} ms | unlock_clock()={t_u:.3f} ms")
+        except NVMLError as e:
+            print(f"ERROR: NVML clock locking failed (run PowerShell as Administrator): {e}")
+            return
+
+        ctrl = PhaseController(nvml, knee_mhz=knee_mhz)
+        srv = make_proxy_server(ctrl, "127.0.0.1", 11435)
+        srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
+        srv_thread.start()
+
+        try:
+            print(f"Warming up {model} on Ollama (untimed, cache-busted)...")
+            _stream_completion(UPSTREAM_HOST, UPSTREAM_PORT, model, _build_rag_prompt(), 16)
+
+            modes = [
+                ("A. Stock (Unlocked)", UPSTREAM_HOST, UPSTREAM_PORT, "stock"),
+                (f"B. Static Lock ({knee_mhz} MHz)", UPSTREAM_HOST, UPSTREAM_PORT, "static"),
+                (f"C. WattWise Phase-Aware ({knee_mhz} MHz)", "127.0.0.1", 11435, "phase"),
+            ]
+            summary: list[dict[str, Any]] = []
+
+            for label, host, port, kind in modes:
+                if kind == "stock":
+                    nvml.unlock_clock()
+                elif kind == "static":
+                    nvml.lock_clock(knee_mhz, 210)
+                else:
+                    nvml.unlock_clock()
+                time.sleep(0.2)
+
+                ttfts, dec_tps, watts_list, joules_list, tpw_list = [], [], [], [], []
+                for r in range(runs):
+                    prompt = _build_rag_prompt()
+                    sampler = NVMLPowerSampler(nvml, interval_s=0.05)
+                    sampler.start()
+                    try:
+                        m = _stream_completion(host, port, model, prompt, max_tokens)
+                    finally:
+                        avg_w = sampler.stop()
+                    energy_j = avg_w * m["total_s"]
+                    tpw = m["decode_tps"] / max(avg_w, 1e-6)
+                    ttfts.append(m["ttft_ms"])
+                    dec_tps.append(m["decode_tps"])
+                    watts_list.append(avg_w)
+                    joules_list.append(energy_j)
+                    tpw_list.append(tpw)
+                    print(
+                        f"  [{label}] run {r+1}/{runs}: TTFT={m['ttft_ms']:.1f}ms, "
+                        f"decode={m['decode_tps']:.1f} tok/s, avg={avg_w:.1f}W, E={energy_j:.1f}J"
+                    )
+
+                summary.append({
+                    "label": label,
+                    "ttft_ms": statistics.mean(ttfts),
+                    "decode_tps": statistics.mean(dec_tps),
+                    "watts": statistics.mean(watts_list),
+                    "joules": statistics.mean(joules_list),
+                    "tpw": statistics.mean(tpw_list),
+                })
+        finally:
+            srv.shutdown()
+            nvml.unlock_clock()
+
+        base = summary[0]
+        print(f"\n### 3-Way Long-Prompt RAG Benchmark ({model}, ~2.5k-tok cache-busted prompt, {max_tokens} out, 50ms NVML)")
+        print("| Mode | TTFT (ms) | Decode tok/s | Avg Active Power (W) | Total Energy (J) | Tokens/Watt | TTFT vs Stock | Tok/W Gain |")
+        print("|---|---:|---:|---:|---:|---:|---:|---:|")
+        for s in summary:
+            ttft_pct = ((s["ttft_ms"] - base["ttft_ms"]) / max(base["ttft_ms"], 1e-6)) * 100.0
+            tpw_pct = ((s["tpw"] - base["tpw"]) / max(base["tpw"], 1e-6)) * 100.0
+            print(
+                f"| **{s['label']}** | {s['ttft_ms']:.1f} | {s['decode_tps']:.2f} | "
+                f"{s['watts']:.1f} W | {s['joules']:.1f} J | **{s['tpw']:.4f}** | "
+                f"{ttft_pct:+.1f}% | **{tpw_pct:+.1f}%** |"
+            )
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description="WattWise Phase-Aware NVML Streaming Proxy")
+    p.add_argument("--gpu", type=int, default=0)
+    p.add_argument("--port", type=int, default=11435)
+    p.add_argument("--knee", type=int, default=1500, help="Decode core-clock lock MHz")
+    p.add_argument("--phase-bench", action="store_true", help="Run 3-way A/B/C RAG benchmark")
+    p.add_argument("--model", type=str, default="llama3.1:8b")
+    p.add_argument("--max-tokens", type=int, default=256)
+    p.add_argument("--runs", type=int, default=3)
+    args = p.parse_args()
+
+    if args.phase_bench:
+        run_phase_benchmark(args.gpu, args.model, args.knee, args.max_tokens, args.runs)
+        return
+
+    with NVMLController(args.gpu) as nvml:
+        ctrl = PhaseController(nvml, knee_mhz=args.knee)
+        srv = make_proxy_server(ctrl, "127.0.0.1", args.port)
+        print(f"WattWise Phase-Aware Proxy listening on http://127.0.0.1:{args.port} -> Ollama :11434 (knee={args.knee} MHz)")
+        print(f"Live stats: http://127.0.0.1:{args.port}/wattwise/stats")
+        try:
+            srv.serve_forever()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            srv.server_close()
+
+
+if __name__ == "__main__":
+    main()
