@@ -427,7 +427,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:7px;borde
   <div class="grid" style="margin:0">
     <div class="card"><div class="k">Annual $ Saved</div><div class="v g" id="roi-usd">$--</div><div class="s" id="roi-wsaved">Based on 79W saved/GPU</div></div>
     <div class="card"><div class="k">Heat Avoided</div><div class="v" id="roi-btu">-- BTU/hr</div><div class="s">watts_saved × 3.412</div></div>
-    <div class="card"><div class="k">GPUs / 15A Circuit</div><div class="v" id="roi-circ">-- vs --</div><div class="s">1,440W safe continuous load</div></div>
+    <div class="card"><div class="k">GPUs / 15A Circuit (GPU-only)</div><div class="v" id="roi-circ">-- vs --</div><div class="s">1,440W safe continuous load</div></div>
     <div class="card"><div class="k">Circuits / Capex Saved</div><div class="v g" id="roi-capex">--</div><div class="s">Est. $1,200/dedicated 15A drop</div></div>
   </div>
 </div></div>
