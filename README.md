@@ -73,10 +73,16 @@ python wattwise_proxy.py --knee 1500
 
 ---
 
-## On-Premise Appliance & OEM Licensing
+## Founding Partner Program & Commercial / OEM Licensing
 
-WattWise is licensed under the **PolyForm Noncommercial License 1.0.0** (free for personal, research, academic, and noncommercial evaluation).
+This repository is released for **non-commercial evaluation and reproducible benchmarking** so engineering teams can verify these numbers on their own GPUs in 60 seconds.
 
-For **commercial deployment, MSP resale, turnkey on-premise AI appliances, or server OEM integration**, commercial licenses and custom multi-GPU fleet controllers are available:
+For **production deployments, Server OEMs, Neoclouds, and On-Premise Integrators (warehouses, healthcare, regulated edge)**, we are opening **3 Founding Partner slots** for Q1:
+- **Multi-GPU & vLLM/Linux Engine:** Sub-2ms native NVML phase-aware control across multi-GPU nodes with zero-config auto-calibration for your exact GPU SKUs (RTX 4090/5070/5090, L40S, H100/H200).
+- **Turnkey On-Premise Appliance Daemon:** Air-gapped Windows Service / Linux `systemd` runtime with thermal/XID self-healing and hard 15A/20A circuit budgets.
+- **Category Exclusivity & Strategic Priority:** Protected vertical/regional exclusivity during pilot plus priority access to commercial OEM licensing and strategic IP opportunities.
 
-- **Commercial & OEM Inquiries:** `licensing@wattwise.example.com`
+**To request a Founding Partner slot:** Open a [GitHub Issue labeled `commercial-eval`](https://github.com/chrisu2/wattwise/issues/new?labels=commercial-eval&title=Founding+Partner+Inquiry) (or reach out via GitHub Discussions on `chrisu2/wattwise`) with:
+1. Your GPU model(s) and count
+2. Inference stack (`vLLM`, `Ollama`, `llama.cpp`, `TensorRT-LLM`)
+3. Deployment environment (on-prem edge appliance vs. datacenter rack)
