@@ -51,11 +51,35 @@ def _build_rag_prompt() -> str:
     )
 
 
+def _extract_prompt_chars(body: bytes) -> int:
+    try:
+        obj = json.loads(body.decode("utf-8", errors="ignore"))
+        if isinstance(obj.get("prompt"), str):
+            return len(obj["prompt"])
+        msgs = obj.get("messages")
+        if isinstance(msgs, list):
+            return sum(len(str(m.get("content") or "")) for m in msgs if isinstance(m, dict))
+    except Exception:
+        pass
+    return 9999
+
+
 class PhaseController:
-    def __init__(self, nvml: NVMLController, knee_mhz: int = 1500, min_mhz: int = 210) -> None:
+    """3-State Dual-Knee NVML Controller: IDLE (unlocked) / PREFILL (prefill_knee) / DECODE (decode_knee)."""
+
+    def __init__(
+        self,
+        nvml: NVMLController,
+        knee_mhz: int = 1500,
+        prefill_knee_mhz: int | None = 2250,
+        min_mhz: int = 210,
+        short_prompt_chars: int = 1200,
+    ) -> None:
         self.nvml = nvml
         self.knee_mhz = knee_mhz
+        self.prefill_knee_mhz = prefill_knee_mhz
         self.min_mhz = min_mhz
+        self.short_prompt_chars = short_prompt_chars
         self._lock = threading.Lock()
         self.prefill_inflight = 0
         self.peak_prefill_inflight = 0
@@ -65,64 +89,82 @@ class PhaseController:
         self.last_switch_ms = 0.0
         self.last_tpw = 0.0
         self.thermal_throttles = 0
-        self._is_locked = False
+        self._current_lock_mhz: int | None = None
 
     def _safe_unlock(self) -> None:
         try:
             self.last_switch_ms = self.nvml.unlock_clock()
-            self._is_locked = False
+            self._current_lock_mhz = None
             self.phase_switches += 1
         except NVMLError:
             pass
 
-    def _safe_lock(self) -> None:
+    def _safe_lock(self, target_mhz: int) -> None:
         try:
-            self.last_switch_ms = self.nvml.lock_clock(self.knee_mhz, self.min_mhz)
-            self._is_locked = True
+            self.last_switch_ms = self.nvml.lock_clock(target_mhz, self.min_mhz)
+            self._current_lock_mhz = target_mhz
             self.phase_switches += 1
         except NVMLError:
             pass
 
-    def on_request_start(self) -> None:
-        need_unlock = False
+    def _apply_target_async(self, target_mhz: int | None) -> None:
+        if target_mhz is None:
+            threading.Thread(target=self._safe_unlock, daemon=True).start()
+        else:
+            threading.Thread(target=self._safe_lock, args=(target_mhz,), daemon=True).start()
+
+    def on_request_start(self, prompt_chars: int = 9999) -> bool:
+        """Returns True if this request counts as a long prefill that triggered prefill boost."""
+        is_long = prompt_chars >= self.short_prompt_chars
+        action_needed = False
+        target_mhz: int | None = None
         with self._lock:
             self.active_requests += 1
-            self.prefill_inflight += 1
-            if self.prefill_inflight > self.peak_prefill_inflight:
-                self.peak_prefill_inflight = self.prefill_inflight
-            if self.phase != "PREFILL":
+            if is_long:
+                self.prefill_inflight += 1
+                if self.prefill_inflight > self.peak_prefill_inflight:
+                    self.peak_prefill_inflight = self.prefill_inflight
                 self.phase = "PREFILL"
-            if self._is_locked:
-                self._is_locked = False
-                need_unlock = True
-        if need_unlock:
-            # Fire unlock in parallel with forwarding to Ollama for ~0 ms TTFT overhead
-            threading.Thread(target=self._safe_unlock, daemon=True).start()
+                target_mhz = self.prefill_knee_mhz
+                if self._current_lock_mhz != target_mhz:
+                    self._current_lock_mhz = target_mhz
+                    action_needed = True
+            else:
+                # Short prompt: stay at decode_knee_mhz (never boost)
+                if self.prefill_inflight == 0:
+                    self.phase = "DECODE"
+                    target_mhz = self.knee_mhz
+                    if self._current_lock_mhz != target_mhz:
+                        self._current_lock_mhz = target_mhz
+                        action_needed = True
+        if action_needed:
+            self._apply_target_async(target_mhz)
+        return is_long
 
-    def on_first_token(self) -> None:
+    def on_first_token(self, is_long: bool = True) -> None:
         with self._lock:
-            if self.prefill_inflight > 0:
+            if is_long and self.prefill_inflight > 0:
                 self.prefill_inflight -= 1
             if self.prefill_inflight == 0 and self.active_requests > 0 and self.phase != "DECODE":
                 self.phase = "DECODE"
-                if not self._is_locked:
-                    self._safe_lock()
+                if self._current_lock_mhz != self.knee_mhz:
+                    self._safe_lock(self.knee_mhz)
 
-    def on_request_end(self, saw_first_token: bool) -> None:
+    def on_request_end(self, saw_first_token: bool, is_long: bool = True) -> None:
         with self._lock:
-            if not saw_first_token and self.prefill_inflight > 0:
+            if is_long and not saw_first_token and self.prefill_inflight > 0:
                 self.prefill_inflight -= 1
             if self.active_requests > 0:
                 self.active_requests -= 1
             if self.active_requests == 0:
                 if self.phase != "IDLE":
                     self.phase = "IDLE"
-                    if self._is_locked:
+                    if self._current_lock_mhz is not None:
                         self._safe_unlock()
             elif self.prefill_inflight == 0 and self.phase != "DECODE":
                 self.phase = "DECODE"
-                if not self._is_locked:
-                    self._safe_lock()
+                if self._current_lock_mhz != self.knee_mhz:
+                    self._safe_lock(self.knee_mhz)
 
     def step_down_thermal(self, temp_c: int, max_temp_c: int) -> None:
         with self._lock:
@@ -136,8 +178,8 @@ class PhaseController:
                     f"stepping decode clock {old_knee} -> {new_knee} MHz",
                     flush=True,
                 )
-                if self._is_locked or self.phase == "DECODE":
-                    self._safe_lock()
+                if self.phase == "DECODE":
+                    self._safe_lock(self.knee_mhz)
 
     def stats(self) -> dict[str, Any]:
         with self._lock:
@@ -145,6 +187,7 @@ class PhaseController:
                 "phase": self.phase,
                 "prefill_inflight": self.prefill_inflight,
                 "active_requests": self.active_requests,
+                "prefill_knee_mhz": self.prefill_knee_mhz,
                 "knee_mhz": self.knee_mhz,
                 "sm_clock_mhz": self.nvml.get_sm_clock_mhz(),
                 "power_w": round(self.nvml.get_power_w(), 2),
@@ -273,8 +316,9 @@ def make_proxy_server(
                 self.path.startswith("/v1/completions") or self.path.startswith("/v1/chat/completions")
             )
             saw_first_token = False
+            is_long = True
             if is_infer:
-                ctrl.on_request_start()
+                is_long = ctrl.on_request_start(_extract_prompt_chars(body))
             conn = http.client.HTTPConnection(upstream_host, upstream_port, timeout=300)
             try:
                 fwd_headers = {
@@ -300,7 +344,7 @@ def make_proxy_server(
                         break
                     if is_infer and not saw_first_token and _chunk_has_token(line):
                         saw_first_token = True
-                        ctrl.on_first_token()
+                        ctrl.on_first_token(is_long)
                     self.wfile.write(line)
                     self.wfile.flush()
             except Exception as e:
@@ -316,7 +360,7 @@ def make_proxy_server(
             finally:
                 conn.close()
                 if is_infer:
-                    ctrl.on_request_end(saw_first_token)
+                    ctrl.on_request_end(saw_first_token, is_long)
 
         def log_message(self, *_: Any) -> None:
             return
@@ -393,7 +437,72 @@ def _stream_completion(host: str, port: int, model: str, prompt: str, max_tokens
     }
 
 
-def run_phase_benchmark(gpu_idx: int, model: str, knee_mhz: int, max_tokens: int, runs: int) -> None:
+def run_sweep_prefill(gpu_idx: int, model: str, decode_knee_mhz: int = 1500) -> int:
+    with NVMLController(gpu_idx) as nvml:
+        name = nvml.get_name()
+        print(f"Prefill Knee Sweep on GPU {gpu_idx}: {name} ({model}, ~2.5k-tok cache-busted prompt)")
+        _stream_completion(UPSTREAM_HOST, UPSTREAM_PORT, model, _build_rag_prompt(), 4)
+
+        candidates: list[int | None] = [None, 2400, 2250, 2100, 1950]
+        rows: list[dict[str, Any]] = []
+        try:
+            for clk in candidates:
+                if clk is None:
+                    nvml.unlock_clock()
+                else:
+                    nvml.lock_clock(clk, 210)
+                time.sleep(0.2)
+
+                ttfts, watts = [], []
+                for _ in range(2):
+                    sampler = NVMLPowerSampler(nvml, interval_s=0.05)
+                    sampler.start()
+                    try:
+                        m = _stream_completion(UPSTREAM_HOST, UPSTREAM_PORT, model, _build_rag_prompt(), 4)
+                    finally:
+                        avg_w = sampler.stop()
+                    ttfts.append(m["ttft_ms"])
+                    watts.append(avg_w)
+                avg_ttft = statistics.mean(ttfts)
+                avg_w = statistics.mean(watts)
+                lbl = f"{clk} MHz" if clk else "Unlocked"
+                rows.append({"clock_mhz": clk, "label": lbl, "ttft_ms": avg_ttft, "watts": avg_w})
+        finally:
+            nvml.unlock_clock()
+
+        base = rows[0]
+        print("\n| Prefill Clock | TTFT (ms) | TTFT vs Stock | Prefill Power (W) | Power Saved |")
+        print("|---|---:|---:|---:|---:|")
+        best_clk = 2250
+        best_score = -1e9
+        for r in rows:
+            t_pct = ((r["ttft_ms"] - base["ttft_ms"]) / max(base["ttft_ms"], 1e-6)) * 100.0
+            p_save = ((base["watts"] - r["watts"]) / max(base["watts"], 1e-6)) * 100.0
+            print(f"| **{r['label']}** | {r['ttft_ms']:.1f} | {t_pct:+.1f}% | {r['watts']:.1f} W | {p_save:+.1f}% |")
+            if r["clock_mhz"] is not None and t_pct <= 9.0:
+                if p_save > best_score:
+                    best_score = p_save
+                    best_clk = int(r["clock_mhz"])
+
+        profile: dict[str, Any] = {}
+        if PROFILE_PATH.exists():
+            try:
+                profile = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
+            except Exception:
+                profile = {}
+        profile["gpu"] = name
+        profile["model"] = model
+        profile["prefill_knee_mhz"] = best_clk
+        profile["decode_knee_mhz"] = profile.get("decode_knee_mhz") or profile.get("knee_mhz") or decode_knee_mhz
+        profile["knee_mhz"] = profile["decode_knee_mhz"]
+        PROFILE_PATH.write_text(json.dumps(profile, indent=2), encoding="utf-8")
+        print(f"\nSelected Prefill Knee: {best_clk} MHz (Decode Knee: {profile['decode_knee_mhz']} MHz) -> saved to {PROFILE_PATH}")
+        return best_clk
+
+
+def run_phase_benchmark(
+    gpu_idx: int, model: str, knee_mhz: int, prefill_knee_mhz: int | None, max_tokens: int, runs: int
+) -> None:
     with NVMLController(gpu_idx) as nvml:
         print(f"GPU {gpu_idx}: {nvml.get_name()}")
         try:
@@ -404,11 +513,12 @@ def run_phase_benchmark(gpu_idx: int, model: str, knee_mhz: int, max_tokens: int
             print(f"ERROR: NVML clock locking failed (run PowerShell as Administrator): {e}")
             return
 
-        ctrl = PhaseController(nvml, knee_mhz=knee_mhz)
+        ctrl = PhaseController(nvml, knee_mhz=knee_mhz, prefill_knee_mhz=prefill_knee_mhz)
         srv = make_proxy_server(ctrl, "127.0.0.1", 11435)
         srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
         srv_thread.start()
 
+        pf_lbl = f"{prefill_knee_mhz}" if prefill_knee_mhz else "Unlocked"
         try:
             print(f"Warming up {model} on Ollama (untimed, cache-busted)...")
             _stream_completion(UPSTREAM_HOST, UPSTREAM_PORT, model, _build_rag_prompt(), 16)
@@ -416,7 +526,7 @@ def run_phase_benchmark(gpu_idx: int, model: str, knee_mhz: int, max_tokens: int
             modes = [
                 ("A. Stock (Unlocked)", UPSTREAM_HOST, UPSTREAM_PORT, "stock"),
                 (f"B. Static Lock ({knee_mhz} MHz)", UPSTREAM_HOST, UPSTREAM_PORT, "static"),
-                (f"C. WattWise Phase-Aware ({knee_mhz} MHz)", "127.0.0.1", 11435, "phase"),
+                (f"C. WattWise Dual-Knee ({pf_lbl}/{knee_mhz} MHz)", "127.0.0.1", 11435, "phase"),
             ]
             summary: list[dict[str, Any]] = []
 
@@ -560,7 +670,13 @@ def _load_saved_knee(default_knee: int) -> int:
 
 
 def run_concurrent_stress(
-    gpu_idx: int, model: str, knee_mhz: int, max_tokens: int = 256, users: int = 4, stagger_s: float = 0.4
+    gpu_idx: int,
+    model: str,
+    knee_mhz: int,
+    prefill_knee_mhz: int | None = 2250,
+    max_tokens: int = 256,
+    users: int = 4,
+    stagger_s: float = 0.4,
 ) -> None:
     import concurrent.futures
     import math
@@ -569,9 +685,10 @@ def run_concurrent_stress(
         s = sorted(vals)
         return s[min(len(s) - 1, max(0, int(math.ceil(0.95 * len(s))) - 1))]
 
+    pf_lbl = f"{prefill_knee_mhz}" if prefill_knee_mhz else "Unlocked"
     with NVMLController(gpu_idx) as nvml:
-        print(f"GPU {gpu_idx}: {nvml.get_name()} | 4-User Staggered RAG Stress ({model}, knee={knee_mhz} MHz)")
-        ctrl = PhaseController(nvml, knee_mhz=knee_mhz)
+        print(f"GPU {gpu_idx}: {nvml.get_name()} | 4-User Staggered RAG Stress ({model}, dual-knee={pf_lbl}/{knee_mhz} MHz)")
+        ctrl = PhaseController(nvml, knee_mhz=knee_mhz, prefill_knee_mhz=prefill_knee_mhz)
         srv = make_proxy_server(ctrl, "127.0.0.1", 11435)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
 
@@ -582,7 +699,7 @@ def run_concurrent_stress(
             modes = [
                 ("A. Stock (Unlocked)", UPSTREAM_HOST, UPSTREAM_PORT, "stock"),
                 (f"B. Static Lock ({knee_mhz} MHz)", UPSTREAM_HOST, UPSTREAM_PORT, "static"),
-                (f"C. WattWise Phase-Aware ({knee_mhz} MHz)", "127.0.0.1", 11435, "phase"),
+                (f"C. WattWise Dual-Knee ({pf_lbl}/{knee_mhz} MHz)", "127.0.0.1", 11435, "phase"),
             ]
             summary: list[dict[str, Any]] = []
 
@@ -651,13 +768,27 @@ def run_concurrent_stress(
             )
 
 
+def _load_saved_knees(default_decode: int = 1500, default_prefill: int = 2250) -> tuple[int, int]:
+    if PROFILE_PATH.exists():
+        try:
+            data = json.loads(PROFILE_PATH.read_text(encoding="utf-8"))
+            dec = int(data.get("decode_knee_mhz") or data.get("knee_mhz") or default_decode)
+            pre = int(data.get("prefill_knee_mhz") or default_prefill)
+            return dec, pre
+        except Exception:
+            pass
+    return default_decode, default_prefill
+
+
 def main() -> None:
-    p = argparse.ArgumentParser(description="WattWise Phase-Aware NVML Streaming Proxy")
+    p = argparse.ArgumentParser(description="WattWise 3-State Dual-Knee NVML Streaming Proxy")
     p.add_argument("--gpu", type=int, default=0)
     p.add_argument("--port", type=int, default=11435)
-    p.add_argument("--knee", type=int, default=None, help="Decode core-clock lock MHz (auto-loads wattwise_profile.json if omitted)")
+    p.add_argument("--knee", type=int, default=None, help="Decode core-clock lock MHz")
+    p.add_argument("--prefill-knee", type=int, default=None, help="Prefill core-clock lock MHz")
     p.add_argument("--max-temp", type=int, default=78, help="Thermal watchdog threshold in Celsius")
-    p.add_argument("--calibrate", action="store_true", help="Auto-calibrate GPU efficiency knee and save wattwise_profile.json")
+    p.add_argument("--calibrate", action="store_true", help="Auto-calibrate decode knee and save wattwise_profile.json")
+    p.add_argument("--sweep-prefill", action="store_true", help="Sweep prefill clocks to discover prefill_knee_mhz")
     p.add_argument("--phase-bench", action="store_true", help="Run 3-way A/B/C RAG benchmark")
     p.add_argument("--concurrent-stress", action="store_true", help="Run 4-user staggered concurrent RAG stress test")
     p.add_argument("--model", type=str, default="llama3.1:8b")
@@ -669,22 +800,31 @@ def main() -> None:
         run_calibrate(args.gpu, args.model, max_tokens=min(args.max_tokens, 128))
         return
 
-    knee = args.knee if args.knee is not None else _load_saved_knee(1500)
+    saved_dec, saved_pre = _load_saved_knees(1500, 2250)
+    knee = args.knee if args.knee is not None else saved_dec
+    prefill_knee = args.prefill_knee if args.prefill_knee is not None else saved_pre
+
+    if args.sweep_prefill:
+        run_sweep_prefill(args.gpu, args.model, decode_knee_mhz=knee)
+        return
 
     if args.phase_bench:
-        run_phase_benchmark(args.gpu, args.model, knee, args.max_tokens, args.runs)
+        run_phase_benchmark(args.gpu, args.model, knee, prefill_knee, args.max_tokens, args.runs)
         return
 
     if args.concurrent_stress:
-        run_concurrent_stress(args.gpu, args.model, knee, args.max_tokens)
+        run_concurrent_stress(args.gpu, args.model, knee, prefill_knee, args.max_tokens)
         return
 
     with NVMLController(args.gpu) as nvml:
-        ctrl = PhaseController(nvml, knee_mhz=knee)
+        ctrl = PhaseController(nvml, knee_mhz=knee, prefill_knee_mhz=prefill_knee)
         watchdog = ThermalWatchdog(ctrl, max_temp_c=args.max_temp, interval_s=2.0)
         watchdog.start()
         srv = make_proxy_server(ctrl, "127.0.0.1", args.port)
-        print(f"WattWise Phase-Aware Proxy listening on http://127.0.0.1:{args.port} -> Ollama :11434 (knee={knee} MHz, max_temp={args.max_temp}C)")
+        print(
+            f"WattWise Dual-Knee Proxy listening on http://127.0.0.1:{args.port} -> Ollama :11434 "
+            f"(prefill={prefill_knee} MHz, decode={knee} MHz, max_temp={args.max_temp}C)"
+        )
         print(f"Live stats: http://127.0.0.1:{args.port}/wattwise/stats | Prometheus: http://127.0.0.1:{args.port}/metrics")
         try:
             srv.serve_forever()

@@ -20,10 +20,10 @@ WattWise sits as a transparent, **zero-dependency Python 3** streaming proxy (`n
 
 ## Verified RTX 5070 Benchmarks (`llama3.1:8b`)
 
-**At a glance — three real-world regimes tested on live RTX 5070 hardware:**
+**At a glance — three real-world regimes tested on live RTX 5070 hardware (`1.59 ms` native NVML switch):**
 1. **Batched Decode (Normal Multi-User Chat / Agents):** **`+58.2–62.0%` tok/W**, **`-46.1%` to `-50.4%` power** (**4× better than `nvidia-smi -pl`**).
-2. **Long-Prompt RAG (`2.5k in → 256 out`, cache-busted):** **`+31.9%` tok/W**, **`-37.4%` power**, **`+0.8%` TTFT** (vs. `+74.4%` slower for static locks).
-3. **Worst-Case Prefill Storm Stress Test (Safety Proof):** **`-3.0%` P95 TTFT vs. Stock** — proves zero prefill starvation under overlapping 2.5k-token bursts (unlike Static Lock's `+36.0%` stall), and is solved at full scale by **v2.0 Multi-GPU Prefill/Decode Disaggregation**.
+2. **Long-Prompt RAG (`2.5k in → 256 out`, cache-busted, Dual-Knee `2250/1500 MHz`):** **`+32.1%` tok/W**, **`-35.2%` power**, **`415.0 J` total energy** (lower than even Static 1500 MHz's `436.5 J`!), **`+9.9%` TTFT** (vs. `+55.6%` slower for Static Lock).
+3. **4-User Staggered Concurrent RAG Stress (Dual-Knee `2250/1500 MHz`):** **`+22.3%` tok/W**, **`-29.7%` power** (`171.9 W → 120.9 W`), **`-18.2%` total energy**, with **3× tighter P95 TTFT** than Static Lock (`+16.3%` vs. `+46.3%`).
 
 ### 1. Stock vs. `-pl 175 W` vs. WattWise `-lgc 1200 MHz` (`llama3.1:8b`, Batch 4, `max_tokens=256`, 100 ms Active Sampling)
 Standard `nvidia-smi -pl 175` only saves **12.8%** power ($42/yr per GPU), whereas WattWise's `1200 MHz` core-clock lock cuts active GPU power in **half (`-50.4%`, `84.2 W`)**, jumps efficiency to **`+58.2%` Tokens/Watt** (`+62.0%` at `92.3 W` across the full sweep), and delivers **4× the dollar and heat savings**:
@@ -40,23 +40,23 @@ Standard `nvidia-smi -pl 175` only saves **12.8%** power ($42/yr per GPU), where
 
 *\*System-level circuit math: including ~120 W host/CPU overhead, a 4-GPU edge box drops from ~800 W to ~460 W, fitting **3× nodes (12 GPUs)** per 15A circuit instead of **1× node (4 GPUs)**.*
 
-### 2. 3-Way Cache-Busted Long-Prompt RAG Proof (~2,500-Token Prompt, `max_tokens=256`, 50 ms NVML Sampling)
-Per-run UUID nonce busts Ollama's KV cache on every request (`num_ctx=4096`, 3 warm runs per mode, `~1.8 ms` native NVML switch):
+### 2. 3-Way Cache-Busted Long-Prompt RAG Proof (Dual-Knee `2250 / 1500 MHz`, ~2.5k in → 256 out, 50 ms NVML)
+Per-run UUID nonce busts Ollama's KV cache on every request (`num_ctx=4096`, 3 warm runs per mode, `1.59 ms` native NVML switch):
 
-| Mode | TTFT | TTFT vs. Stock | Avg Active Power | Power Saved | Tok/W Gain |
-|---|---:|---:|---:|---:|---:|
-| **A. Stock (Unlocked)** | **856 ms** | `0.0%` | **210.7 W** | `0.0%` | `0.0%` |
-| **B. Static Lock (`1500 MHz`)** | ~1,493 ms | `+74.4%` | Lower | — | Penalizes prefill TTFT |
-| **C. WattWise Phase-Aware (`1500 MHz`)** ⭐ | **863 ms** | **`+0.8%`** | **131.8 W** | **`-37.4%`** | **`+31.9%`** |
+| Mode | TTFT | TTFT vs. Stock | Avg Active Power | Total Energy | Tokens/Watt | Tok/W Gain |
+|---|---:|---:|---:|---:|---:|---:|
+| **A. Stock (Unlocked)** | `939.6 ms` | `0.0%` | `171.4 W` | `586.5 J` | `0.5992` | `0.0%` |
+| **B. Static Lock (`1500 MHz`)** | `1,461.7 ms` | `+55.6%` | `100.5 W` | `436.5 J` | `0.8811` | `+47.0%` |
+| **C. WattWise Dual-Knee (`2250/1500 MHz`)** ⭐ | **`1,032.2 ms`** | **`+9.9%`** | **`111.1 W` (`-35.2%`)** | **`415.0 J` (`-29.2%`)** | **`0.7919`** | **`+32.1%`** |
 
-### 3. Worst-Case Prefill Storm Stress Test — Safety Proof (`--concurrent-stress`, 4 users, 400 ms stagger, ~2.5k-tok prompts)
-Proves that the atomic `prefill_inflight` counter prevents decode locks from starving incoming users' prefills (`Peak prefill_inflight: 3`, `Final phase: IDLE`). Under sustained overlapping prefill storms, WattWise prioritizes TTFT safety over aggressive single-GPU locking—the exact multi-GPU disaggregation case solved at scale by **v2.0+**:
+### 3. 4-User Staggered Concurrent RAG Stress (`--concurrent-stress`, Dual-Knee `2250 / 1500 MHz`, 400 ms stagger)
+Proves atomic `prefill_inflight` tracking + 3-state Dual-Knee control under overlapping 2.5k-token bursts (`Peak prefill_inflight: 3`, `Final phase: IDLE`):
 
-| Mode | Avg TTFT | P95 TTFT | Agg tok/s | Avg Power | Total Energy | Tokens/Watt | P95 TTFT vs. Stock |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| **A. Stock (Unlocked)** | `5,411 ms` | `9,914 ms` | `75.56` | `172.1 W` | `2,332 J` | `0.4391` | `0.0%` |
-| **B. Static Lock (`1500 MHz`)** | `7,543 ms` | `13,486 ms` | `58.06` | `98.2 W` | `1,732 J` | `0.5911` | **`+36.0%` slower** |
-| **C. WattWise Phase-Aware (`1500 MHz`)** ⭐ | **`5,254 ms`** | **`9,620 ms`** | **`74.17`** | `161.3 W` | **`2,142 J`** | **`0.4598` (`+4.7%`)** | **`-3.0%` (zero starvation)** |
+| Mode | Avg TTFT | P95 TTFT | Agg tok/s | Avg Power | Total Energy | Tokens/Watt | P95 TTFT vs. Stock | Tok/W Gain |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **A. Stock (Unlocked)** | `5,289 ms` | `9,659 ms` | `77.05` | `171.9 W` | `2,285 J` | `0.4481` | `0.0%` | `0.0%` |
+| **B. Static Lock (`1500 MHz`)** | `7,763 ms` | `14,134 ms` | `55.34` | `96.8 W` | `1,791 J` | `0.5718` | `+46.3%` | `+27.6%` |
+| **C. WattWise Dual-Knee (`2250/1500 MHz`)** ⭐ | **`6,126 ms`** | **`11,231 ms`** | **`66.24`** | **`120.9 W` (`-29.7%`)** | **`1,868 J` (`-18.2%`)** | **`0.5481`** | **`+16.3%`** | **`+22.3%`** |
 
 ---
 
