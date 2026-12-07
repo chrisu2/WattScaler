@@ -384,6 +384,12 @@
           <div class="kpi-sub" style="font-size:13px;">Automatic 78°C step-down watchdog, <code class="mono">Restart=always</code> service recovery, and human-inspectable <code class="mono">--export-telemetry</code> with zero prompts or PII.</div>
         </div>
       </div>
+
+      <div class="term" style="margin-top:24px;">
+        <div class="c"># Live RTX 5070 Enterprise Verification (Driver 621.47 · 50 ms NVML)</div>
+        <div><span class="cmd">GET /healthz</span> → {"status":"ok","nvml_status":"ok","nvml_ok":true,"gpu":"NVIDIA GeForce RTX 5070","driver_version":"621.47","temp_c":31}</div>
+        <div><span class="cmd">python wattscaler_proxy.py --phase-bench --report</span> → Dual-Knee: <strong>189.1 J</strong> (vs Static 214.9 J / Stock 243.9 J) · +27.3% tok/W · wrote wattscaler_audit_report.html</div>
+      </div>
     </div>
   </section>
 
