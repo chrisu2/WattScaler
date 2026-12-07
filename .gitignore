@@ -8,5 +8,8 @@ wattscaler_profile.json
 wattscaler_hardware_telemetry.json
 wattscaler_audit_report.html
 wattscaler_audit_report.json
+wattscaler-rs/
+*.exe
+*.mov
 .DS_Store
 Thumbs.db

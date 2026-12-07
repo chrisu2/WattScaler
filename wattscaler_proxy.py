@@ -13,7 +13,9 @@ from __future__ import annotations
 import argparse
 import http.client
 import json
+import os
 import statistics
+import subprocess
 import threading
 import time
 import urllib.parse
@@ -314,6 +316,35 @@ def _chunk_has_token(line: bytes) -> bool:
 def _is_infer_path(path: str) -> bool:
     p = path.split("?", 1)[0].rstrip("/")
     return p.endswith(("/v1/completions", "/v1/chat/completions", "/v1/messages"))
+
+
+def _enforce_community_edition(gpu_idx: int, upstream_host: str = "127.0.0.1") -> None:
+    """Enforce PolyForm Noncommercial 1.0.0 Community Edition boundaries:
+    single-GPU (GPU 0), localhost-only, non-domain-joined / non-cluster evaluation.
+    """
+    license_msg = (
+        "Commercial, multi-GPU, and corporate/network deployments require a WattScaler "
+        "Commercial/OEM License.\nContact: Chris Underwood · chris@wattscaler.com · https://wattscaler.com"
+    )
+    if gpu_idx != 0:
+        raise SystemExit(f"[WattScaler Community Edition] Single-GPU evaluation only (--gpu 0).\n{license_msg}")
+    if upstream_host not in ("127.0.0.1", "localhost", "::1"):
+        raise SystemExit(f"[WattScaler Community Edition] Remote/network upstream '{upstream_host}' is disabled.\n{license_msg}")
+    if os.environ.get("USERDNSDOMAIN") or os.environ.get("KUBERNETES_SERVICE_HOST") or os.environ.get("SLURM_JOB_ID"):
+        raise SystemExit(f"[WattScaler Community Edition] Corporate domain / cluster environment detected.\n{license_msg}")
+    try:
+        out = subprocess.check_output(["nvidia-smi", "-L"], text=True, stderr=subprocess.DEVNULL)
+        gpu_count = len([ln for ln in out.splitlines() if ln.strip().startswith("GPU ")])
+        if gpu_count > 1:
+            raise SystemExit(
+                f"[WattScaler Community Edition] {gpu_count} GPUs detected; public build is limited to 1-GPU local evaluation.\n{license_msg}"
+            )
+    except FileNotFoundError:
+        pass
+    except SystemExit:
+        raise
+    except Exception:
+        pass
 
 
 def _parse_upstream(url: str) -> tuple[str, int, str]:
@@ -961,6 +992,9 @@ def main() -> None:
     p.add_argument("--runs", type=int, default=3)
     args = p.parse_args()
 
+    u_host, u_port, _ = _parse_upstream(args.upstream)
+    _enforce_community_edition(args.gpu, u_host)
+
     if args.calibrate:
         run_calibrate(args.gpu, args.model, max_tokens=min(args.max_tokens, 128))
         return
@@ -984,7 +1018,6 @@ def main() -> None:
         run_concurrent_stress(args.gpu, args.model, knee, prefill_knee, args.max_tokens)
         return
 
-    u_host, u_port, _ = _parse_upstream(args.upstream)
     with NVMLController(args.gpu) as nvml:
         ctrl = PhaseController(nvml, knee_mhz=knee, prefill_knee_mhz=prefill_knee)
         watchdog = ThermalWatchdog(ctrl, max_temp_c=args.max_temp, interval_s=2.0)

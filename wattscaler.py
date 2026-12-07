@@ -615,6 +615,32 @@ def export_zero_pii_telemetry(
     return target
 
 
+def _enforce_community_edition(gpu_idx: int, simulate: bool) -> None:
+    """Enforce PolyForm Noncommercial 1.0.0 Community Edition boundaries:
+    single-GPU (GPU 0), localhost-only, non-domain-joined / non-cluster evaluation.
+    """
+    license_msg = (
+        "Commercial, multi-GPU, and corporate/network deployments require a WattScaler "
+        "Commercial/OEM License.\nContact: Chris Underwood · chris@wattscaler.com · https://wattscaler.com"
+    )
+    if gpu_idx != 0:
+        raise SystemExit(f"[WattScaler Community Edition] Single-GPU evaluation only (--gpu 0).\n{license_msg}")
+    if os.environ.get("USERDNSDOMAIN") or os.environ.get("KUBERNETES_SERVICE_HOST") or os.environ.get("SLURM_JOB_ID"):
+        raise SystemExit(f"[WattScaler Community Edition] Corporate domain / cluster environment detected.\n{license_msg}")
+    if not simulate:
+        try:
+            out = subprocess.check_output(["nvidia-smi", "-L"], text=True, stderr=subprocess.DEVNULL)
+            gpu_count = len([ln for ln in out.splitlines() if ln.strip().startswith("GPU ")])
+            if gpu_count > 1:
+                raise SystemExit(
+                    f"[WattScaler Community Edition] {gpu_count} GPUs detected; public build is limited to 1-GPU local evaluation.\n{license_msg}"
+                )
+        except SystemExit:
+            raise
+        except Exception:
+            pass
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="WattScaler Portable Console & Efficiency Sweep")
     p.add_argument("--port", type=int, default=8080)
@@ -630,6 +656,7 @@ def main() -> None:
     p.add_argument("--steps", type=int, default=2)
     p.add_argument("--update-one-pager", action="store_true", help="Write sweep table into ONE_PAGER.md")
     args = p.parse_args()
+    _enforce_community_edition(args.gpu, args.simulate)
     gpu = GPU(idx=args.gpu, simulate=args.simulate)
 
     if args.export_telemetry:
