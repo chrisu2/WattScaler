@@ -1,10 +1,10 @@
-"""WattWise Single-File Portable App (Windows + Linux, Zero Dependencies).
+"""WattScaler Single-File Portable App (Windows + Linux, Zero Dependencies).
 
 Usage on Windows (Run PowerShell as Administrator to allow GPU power/clock control):
-  python wattwise.py                                      # Live NVIDIA GPU web console
-  python wattwise.py --sweep --model llama3.1:8b          # Auto-sweep core-clock efficiency knee
-  python wattwise.py --sweep --model llama3.1:8b --update-one-pager
-  python wattwise.py --simulate                           # Test mode without GPU
+  python wattscaler.py                                      # Live NVIDIA GPU web console
+  python wattscaler.py --sweep --model llama3.1:8b          # Auto-sweep core-clock efficiency knee
+  python wattscaler.py --sweep --model llama3.1:8b --update-one-pager
+  python wattscaler.py --simulate                           # Test mode without GPU
 """
 from __future__ import annotations
 
@@ -257,7 +257,7 @@ def run_ab(
         "mode": f"LIVE ({model}, batch={batch}, max_tokens={max_tokens})" if endpoint else "SIMULATED LOAD",
         "gpu": info["name"],
         "baseline": base,
-        "wattwise": opt,
+        "wattscaler": opt,
         "tpw_gain_pct": round(((opt["tpw"] - base["tpw"]) / max(base["tpw"], 1e-6)) * 100, 1),
         "power_save_pct": round(((base["watts"] - opt["watts"]) / max(base["watts"], 1e-6)) * 100, 1),
         "jpt_save_pct": round(((base["jpt"] - opt["jpt"]) / max(base["jpt"], 1e-6)) * 100, 1),
@@ -333,7 +333,7 @@ def format_sweep_markdown(sweep: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-HTML = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>WattWise Console</title>
+HTML = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>WattScaler Console</title>
 <style>
 body{font-family:Segoe UI,sans-serif;background:#0b0f17;color:#e6edf7;margin:0;padding:20px}
 .wrap{max-width:1100px;margin:auto}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:14px 0}
@@ -347,7 +347,7 @@ input[type=range]{width:100%;accent-color:#38bdf8}input[type=text]{width:100%;ba
 table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:7px;border-bottom:1px solid #253047;text-align:left}th{color:#8fa3bf}
 .g{color:#22c55e;font-weight:700}#msg{font-size:12px;color:#f59e0b;margin-top:8px}
 </style></head><body><div class="wrap">
-<h2 style="margin:0">Watt<span style="color:#38bdf8">Wise</span> — On-Premise AI & Tokens-per-Watt Console</h2>
+<h2 style="margin:0">Watt<span style="color:#38bdf8">Scaler</span> — On-Premise AI & Tokens-per-Watt Console</h2>
 <div id="gpu-name" style="color:#8fa3bf;font-size:13px;margin-top:4px">Detecting GPU...</div>
 <div class="grid">
   <div class="card"><div class="k">Live Power</div><div class="v" id="pw">-- W</div><div class="s" id="pl">Cap: -- W</div></div>
@@ -389,7 +389,7 @@ table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:7px;borde
     <div id="msg">Ready.</div>
   </div>
   <div class="card"><h3 style="margin-top:0">A/B Proof (Equal Concurrency)</h3>
-    <table><thead><tr><th>Metric</th><th>Stock</th><th>WattWise</th><th>Delta</th></tr></thead>
+    <table><thead><tr><th>Metric</th><th>Stock</th><th>WattScaler</th><th>Delta</th></tr></thead>
     <tbody>
       <tr><td>Tokens/Watt</td><td id="btpw">--</td><td id="wtpw">--</td><td class="g" id="dtpw">--</td></tr>
       <tr><td>Joules/Token</td><td id="bjpt">--</td><td id="wjpt">--</td><td class="g" id="djpt">--</td></tr>
@@ -497,19 +497,19 @@ async function bench(useLive){
   };
   const r=await (await fetch('/api/benchmark',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)})).json();
   if(r.error){document.getElementById('msg').textContent='Error: '+r.error;return;}
-  document.getElementById('btpw').textContent=r.baseline.tpw; document.getElementById('wtpw').textContent=r.wattwise.tpw;
+  document.getElementById('btpw').textContent=r.baseline.tpw; document.getElementById('wtpw').textContent=r.wattscaler.tpw;
   document.getElementById('dtpw').textContent=fmtPct(r.tpw_gain_pct);
-  document.getElementById('bjpt').textContent=r.baseline.jpt+' J'; document.getElementById('wjpt').textContent=r.wattwise.jpt+' J';
+  document.getElementById('bjpt').textContent=r.baseline.jpt+' J'; document.getElementById('wjpt').textContent=r.wattscaler.jpt+' J';
   document.getElementById('djpt').textContent=fmtPct(-r.jpt_save_pct);
-  document.getElementById('bw').textContent=r.baseline.watts+' W'; document.getElementById('ww').textContent=r.wattwise.watts+' W';
+  document.getElementById('bw').textContent=r.baseline.watts+' W'; document.getElementById('ww').textContent=r.wattscaler.watts+' W';
   document.getElementById('dw').textContent=fmtPct(-r.power_save_pct);
-  document.getElementById('btps').textContent=r.baseline.tps+' tok/s'; document.getElementById('wtps').textContent=r.wattwise.tps+' tok/s';
-  document.getElementById('dtps').textContent=(r.wattwise.tps-r.baseline.tps).toFixed(1)+' tok/s';
-  document.getElementById('blat').textContent=r.baseline.p95_ms+' ms'; document.getElementById('wlat').textContent=r.wattwise.p95_ms+' ms';
-  document.getElementById('dlat').textContent=(r.wattwise.p95_ms-r.baseline.p95_ms).toFixed(1)+' ms';
-  document.getElementById('tpw').textContent=r.wattwise.tpw; document.getElementById('gain').textContent=fmtPct(r.tpw_gain_pct)+' vs stock';
-  document.getElementById('bmode').textContent=r.mode+' · '+r.wattwise.note;
-  if(r.baseline.watts>r.wattwise.watts){roiBaseW=r.baseline.watts; roiOptW=r.wattwise.watts; calcROI();}
+  document.getElementById('btps').textContent=r.baseline.tps+' tok/s'; document.getElementById('wtps').textContent=r.wattscaler.tps+' tok/s';
+  document.getElementById('dtps').textContent=(r.wattscaler.tps-r.baseline.tps).toFixed(1)+' tok/s';
+  document.getElementById('blat').textContent=r.baseline.p95_ms+' ms'; document.getElementById('wlat').textContent=r.wattscaler.p95_ms+' ms';
+  document.getElementById('dlat').textContent=(r.wattscaler.p95_ms-r.baseline.p95_ms).toFixed(1)+' ms';
+  document.getElementById('tpw').textContent=r.wattscaler.tpw; document.getElementById('gain').textContent=fmtPct(r.tpw_gain_pct)+' vs stock';
+  document.getElementById('bmode').textContent=r.mode+' · '+r.wattscaler.note;
+  if(r.baseline.watts>r.wattscaler.watts){roiBaseW=r.baseline.watts; roiOptW=r.wattscaler.watts; calcROI();}
   document.getElementById('msg').textContent='Benchmark complete!'; poll();
 }
 async function runSweep(){
@@ -554,7 +554,7 @@ def update_one_pager(one_pager_path: Path, sweep: dict[str, Any]) -> None:
             return
         one_pager_path.write_text(text.rstrip() + "\n\n" + wrapped + "\n", encoding="utf-8")
     else:
-        one_pager_path.write_text("# WattWise Benchmark\n\n" + wrapped + "\n", encoding="utf-8")
+        one_pager_path.write_text("# WattScaler Benchmark\n\n" + wrapped + "\n", encoding="utf-8")
 
 
 def export_zero_pii_telemetry(
@@ -563,8 +563,8 @@ def export_zero_pii_telemetry(
     """Export strictly hardware-only, zero-PII silicon telemetry for Founding Partner review."""
     info = gpu.read()
     base_dir = Path(__file__).resolve().parent
-    target = out_path or (base_dir / "wattwise_hardware_telemetry.json")
-    profile_path = base_dir / "wattwise_profile.json"
+    target = out_path or (base_dir / "wattscaler_hardware_telemetry.json")
+    profile_path = base_dir / "wattscaler_profile.json"
     calibrated: dict[str, Any] | None = None
     if profile_path.exists():
         try:
@@ -581,13 +581,13 @@ def export_zero_pii_telemetry(
             calibrated = None
 
     ab_summary: dict[str, Any] | None = None
-    if last_ab and "baseline" in last_ab and "wattwise" in last_ab:
+    if last_ab and "baseline" in last_ab and "wattscaler" in last_ab:
         ab_summary = {
             "mode": last_ab.get("mode"),
             "baseline_watts": last_ab["baseline"].get("watts"),
-            "wattwise_watts": last_ab["wattwise"].get("watts"),
+            "wattscaler_watts": last_ab["wattscaler"].get("watts"),
             "baseline_tpw": last_ab["baseline"].get("tpw"),
-            "wattwise_tpw": last_ab["wattwise"].get("tpw"),
+            "wattscaler_tpw": last_ab["wattscaler"].get("tpw"),
             "tpw_gain_pct": last_ab.get("tpw_gain_pct"),
             "power_save_pct": last_ab.get("power_save_pct"),
         }
@@ -616,7 +616,7 @@ def export_zero_pii_telemetry(
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="WattWise Portable Console & Efficiency Sweep")
+    p = argparse.ArgumentParser(description="WattScaler Portable Console & Efficiency Sweep")
     p.add_argument("--port", type=int, default=8080)
     p.add_argument("--gpu", type=int, default=0)
     p.add_argument("--simulate", action="store_true")
@@ -639,7 +639,7 @@ def main() -> None:
 
     if args.sweep:
         ep = "" if args.simulate else args.endpoint
-        print(f"Running WattWise Core-Clock Sweep on GPU {args.gpu} ({args.model}, batch={args.batch}, max_tokens={args.max_tokens})...")
+        print(f"Running WattScaler Core-Clock Sweep on GPU {args.gpu} ({args.model}, batch={args.batch}, max_tokens={args.max_tokens})...")
         sweep = run_sweep(gpu, ep, args.model, batch=args.batch, max_tokens=args.max_tokens, steps=args.steps)
         md = format_sweep_markdown(sweep)
         print("\n" + md + "\n")
@@ -719,7 +719,7 @@ def main() -> None:
             return
 
     url = f"http://127.0.0.1:{args.port}"
-    print(f"WattWise running at {url}  (Ctrl+C to stop)")
+    print(f"WattScaler running at {url}  (Ctrl+C to stop)")
     if not args.no_browser:
         webbrowser.open(url)
     ThreadingHTTPServer(("127.0.0.1", args.port), H).serve_forever()

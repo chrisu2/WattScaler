@@ -1,19 +1,19 @@
-# WattWise
+# WattScaler
 
 **3-State Dual-Knee NVML Controller (`2250 / 1500 MHz`, `1.59 ms` native switching) — zero dependencies, zero changes to Ollama/vLLM.**
 
-> **Breakthrough on RTX 5070 (`llama3.1:8b`):** WattWise Dual-Knee uses **less total energy (`415.0 J`) than even Static `1500 MHz` (`436.5 J`)** while cutting TTFT latency penalty by **5.6×** (`+9.9%` vs. `+55.6%`), and delivers **4× the dollar and heat savings of `nvidia-smi -pl`** (`-50.4%` active power, `+58–62%` tok/W on batched decode).
+> **Breakthrough on RTX 5070 (`llama3.1:8b`):** WattScaler Dual-Knee uses **less total energy (`415.0 J`) than even Static `1500 MHz` (`436.5 J`)** while cutting TTFT latency penalty by **5.6×** (`+9.9%` vs. `+55.6%`), and delivers **4× the dollar and heat savings of `nvidia-smi -pl`** (`-50.4%` active power, `+58–62%` tok/W on batched decode).
 
 ---
 
-## Why WattWise?
+## Why WattScaler?
 
 Modern NVIDIA GPUs enforce a hard `nvidia-smi -pl` power-limit floor (e.g., **175 W** on an RTX 5070, 70% of 250 W TDP). For on-premise AI appliances deployed in clinics, warehouses, retail back-offices, and dense 15A edge racks, that floor leaves massive efficiency on the table:
 
 - **Prefill** (reading a long prompt / RAG context) is **compute-bound** — it needs full SM boost clocks to keep Time-to-First-Token (TTFT) fast.
 - **Decode** (generating output tokens) is **memory-bandwidth-bound** — GDDR7 runs at full speed even when SM clocks are locked to `1200–1500 MHz`, cutting voltage/power dramatically with almost zero throughput loss.
 
-WattWise sits as a transparent, **zero-dependency Python 3** streaming proxy (`nvml.dll` / `libnvidia-ml.so.1` via `ctypes`) in front of Ollama or any OpenAI-compatible server:
+WattScaler sits as a transparent, **zero-dependency Python 3** streaming proxy (`nvml.dll` / `libnvidia-ml.so.1` via `ctypes`) in front of Ollama or any OpenAI-compatible server:
 1. Unlocks GPU SM clocks in parallel as a request arrives (**Prefill**).
 2. Locks SM clocks to the efficiency knee on the **first streamed token** (**Decode**) in **< 2 ms** via native NVML (`nvmlDeviceSetGpuLockedClocks`).
 3. Always resets clocks (`nvmlDeviceResetGpuLockedClocks`) on idle or disconnect.
@@ -27,10 +27,10 @@ WattWise sits as a transparent, **zero-dependency Python 3** streaming proxy (`n
 2. **Long-Prompt RAG (`2.5k in → 256 out`, cache-busted, Dual-Knee `2250/1500 MHz`):** **`+32.1%` tok/W**, **`-35.2%` power**, **`415.0 J` total energy** (lower than even Static 1500 MHz's `436.5 J`!), **`+9.9%` TTFT** (vs. `+55.6%` slower for Static Lock).
 3. **4-User Staggered Concurrent RAG Stress (Dual-Knee `2250/1500 MHz`):** **`+22.3%` tok/W**, **`-29.7%` power** (`171.9 W → 120.9 W`), **`-18.2%` total energy**, with **3× tighter P95 TTFT** than Static Lock (`+16.3%` vs. `+46.3%`).
 
-### 1. Stock vs. `-pl 175 W` vs. WattWise `-lgc 1200 MHz` (`llama3.1:8b`, Batch 4, `max_tokens=256`, 100 ms Active Sampling)
-Standard `nvidia-smi -pl 175` only saves **12.8%** power ($42/yr per GPU), whereas WattWise's `1200 MHz` core-clock lock cuts active GPU power in **half (`-50.4%`, `84.2 W`)**, jumps efficiency to **`+58.2%` Tokens/Watt** (`+62.0%` at `92.3 W` across the full sweep), and delivers **4× the dollar and heat savings**:
+### 1. Stock vs. `-pl 175 W` vs. WattScaler `-lgc 1200 MHz` (`llama3.1:8b`, Batch 4, `max_tokens=256`, 100 ms Active Sampling)
+Standard `nvidia-smi -pl 175` only saves **12.8%** power ($42/yr per GPU), whereas WattScaler's `1200 MHz` core-clock lock cuts active GPU power in **half (`-50.4%`, `84.2 W`)**, jumps efficiency to **`+58.2%` Tokens/Watt** (`+62.0%` at `92.3 W` across the full sweep), and delivers **4× the dollar and heat savings**:
 
-| Metric | Stock (250 W Unlocked) | `-pl 175 W` Only | **WattWise `-lgc 1200 MHz`** ⭐ |
+| Metric | Stock (250 W Unlocked) | `-pl 175 W` Only | **WattScaler `-lgc 1200 MHz`** ⭐ |
 |---|---:|---:|---:|
 | **Avg Active Power** | `169.8 W` | `145.8 W` (`-12.8%`) | **`84.2 W` (`-50.4%`)** |
 | **Tokens / Watt** | `0.5522` | `0.6431` (`+14.8%`) | **`0.8734` (`+58.2%`)** |
@@ -58,7 +58,7 @@ Per-run UUID nonce busts Ollama's KV cache on every request (`num_ctx=4096`, 3 w
 |---|---:|---:|---:|---:|---:|---:|
 | **A. Stock (Unlocked)** | `939.6 ms` | `0.0%` | `171.4 W` | `586.5 J` | `0.5992` | `0.0%` |
 | **B. Static Lock (`1500 MHz`)** | `1,461.7 ms` | `+55.6%` | `100.5 W` | `436.5 J` | `0.8811` | `+47.0%` |
-| **C. WattWise Dual-Knee (`2250/1500 MHz`)** ⭐ | **`1,032.2 ms`** | **`+9.9%`** | **`111.1 W` (`-35.2%`)** | **`415.0 J` (`-29.2%`)** | **`0.7919`** | **`+32.1%`** |
+| **C. WattScaler Dual-Knee (`2250/1500 MHz`)** ⭐ | **`1,032.2 ms`** | **`+9.9%`** | **`111.1 W` (`-35.2%`)** | **`415.0 J` (`-29.2%`)** | **`0.7919`** | **`+32.1%`** |
 
 ### 4. 4-User Staggered Concurrent RAG Stress (`--concurrent-stress`, Dual-Knee `2250 / 1500 MHz`, 400 ms stagger)
 Proves atomic `prefill_inflight` tracking + 3-state Dual-Knee control under overlapping 2.5k-token bursts (`Peak prefill_inflight: 3`, `Final phase: IDLE`):
@@ -67,7 +67,7 @@ Proves atomic `prefill_inflight` tracking + 3-state Dual-Knee control under over
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | **A. Stock (Unlocked)** | `5,289 ms` | `9,659 ms` | `77.05` | `171.9 W` | `2,285 J` | `0.4481` | `0.0%` | `0.0%` |
 | **B. Static Lock (`1500 MHz`)** | `7,763 ms` | `14,134 ms` | `55.34` | `96.8 W` | `1,791 J` | `0.5718` | `+46.3%` | `+27.6%` |
-| **C. WattWise Dual-Knee (`2250/1500 MHz`)** ⭐ | **`6,126 ms`** | **`11,231 ms`** | **`66.24`** | **`120.9 W` (`-29.7%`)** | **`1,868 J` (`-18.2%`)** | **`0.5481`** | **`+16.3%`** | **`+22.3%`** |
+| **C. WattScaler Dual-Knee (`2250/1500 MHz`)** ⭐ | **`6,126 ms`** | **`11,231 ms`** | **`66.24`** | **`120.9 W` (`-29.7%`)** | **`1,868 J` (`-18.2%`)** | **`0.5481`** | **`+16.3%`** | **`+22.3%`** |
 
 ---
 
@@ -84,22 +84,22 @@ ollama pull llama3.1:8b
 python nvml_ctrl.py
 
 # 3. Run the 3-way cache-busted RAG proof benchmark (Stock vs Static vs Phase-Aware)
-python wattwise_proxy.py --phase-bench --model llama3.1:8b --knee 1500
+python wattscaler_proxy.py --phase-bench --model llama3.1:8b --knee 1500
 
 # 4. Run the 5-point core-clock efficiency sweep
-python wattwise.py --sweep --model llama3.1:8b --batch 4 --max-tokens 256
+python wattscaler.py --sweep --model llama3.1:8b --batch 4 --max-tokens 256
 
 # 5. Or launch the live web console (http://127.0.0.1:8080) or streaming proxy (:11435)
-python wattwise.py
-python wattwise_proxy.py --knee 1500
+python wattscaler.py
+python wattscaler_proxy.py --knee 1500
 ```
 
 ---
 
 ## Repository Layout
 - `nvml_ctrl.py` — Zero-dependency `ctypes` wrapper for `nvml.dll` / `libnvidia-ml.so.1` (power, temp, SM clock, sub-ms lock/unlock).
-- `wattwise_proxy.py` — Phase-aware HTTP streaming proxy (`:11435` → Ollama `:11434`), `--calibrate` auto-calibration, thermal watchdog, Prometheus `/metrics`, `/wattwise/stats`, and `--phase-bench` 3-way RAG harness.
-- `wattwise.py` — Single-file local web dashboard (`:8080`) with live telemetry, power-cap & core-clock sliders, **Fleet & Facility ROI Calculator**, and `--sweep` CLI.
+- `wattscaler_proxy.py` — Phase-aware HTTP streaming proxy (`:11435` → Ollama `:11434`), `--calibrate` auto-calibration, thermal watchdog, Prometheus `/metrics`, `/wattscaler/stats`, and `--phase-bench` 3-way RAG harness.
+- `wattscaler.py` — Single-file local web dashboard (`:8080`) with live telemetry, power-cap & core-clock sliders, **Fleet & Facility ROI Calculator**, and `--sweep` CLI.
 - `DEPLOY_APPLIANCE.md` — **[Turnkey 10-Minute On-Premise Appliance Deployment Guide](DEPLOY_APPLIANCE.md)** (late-2026 hardware blueprints, Open WebUI setup, Windows Service & Linux `systemd` units).
 - `CLIENT_INTAKE_AND_SOW.md` — **[10-Minute Client Intake, Pass-Through Hardware Tiers & Low-Touch SOW](CLIENT_INTAKE_AND_SOW.md)** (MSP / integrator scoping & commercial pricing).
 - `ONE_PAGER.md` — Technical partner & OEM benchmark brief.
@@ -110,13 +110,13 @@ python wattwise_proxy.py --knee 1500
 
 | Capability | Public v1.0 Core (This Repo) | v2.0+ Founding & Telemetry Partner Exclusives |
 |---|---|---|
-| **Phase-Aware NVML Control** | Single-GPU sub-2ms Prefill/Decode proxy (`wattwise_proxy.py`) | **Multi-GPU Prefill/Decode Disaggregation & Mixed-GPU Fleet Balancing** |
+| **Phase-Aware NVML Control** | Single-GPU sub-2ms Prefill/Decode proxy (`wattscaler_proxy.py`) | **Multi-GPU Prefill/Decode Disaggregation & Mixed-GPU Fleet Balancing** |
 | **Calibration & Telemetry** | `--calibrate`, live ROI calculator, thermal watchdog, Prometheus `/metrics`, `--export-telemetry` | **Predictive GPU Failure & XID Pre-Emption** (trained on anonymized fleet telemetry) |
 | **Model Efficiency** | Fixed model endpoint pass-through | **SLA-Aware Dynamic Model/Quantization Routing** (+2–4× stacked Tok/W) |
 | **Facility & Power Integration** | Static 15A/20A circuit budgeting | **Rack/Building Circuit & Utility Peak-Tariff Demand-Response Orchestrator** |
 | **Hardware Support** | NVIDIA GPUs (`nvml.dll` / `libnvidia-ml.so.1`) | **Cross-Vendor Silicon Support** (NVIDIA + AMD ROCm) |
 
-> **Zero-PII Guarantee:** WattWise never collects prompts, documents, hostnames, or business data. Partners can run `python wattwise.py --export-telemetry` (or click **Export Zero-PII Hardware Profile** in the dashboard) to inspect every byte of `wattwise_hardware_telemetry.json` before sharing anonymized silicon/power/thermal telemetry in exchange for priority access to v2.0+ releases, custom SKU tuning, and category exclusivity.
+> **Zero-PII Guarantee:** WattScaler never collects prompts, documents, hostnames, or business data. Partners can run `python wattscaler.py --export-telemetry` (or click **Export Zero-PII Hardware Profile** in the dashboard) to inspect every byte of `wattscaler_hardware_telemetry.json` before sharing anonymized silicon/power/thermal telemetry in exchange for priority access to v2.0+ releases, custom SKU tuning, and category exclusivity.
 
 ---
 
@@ -129,7 +129,7 @@ For **production deployments, Server OEMs, Neoclouds, and On-Premise Integrators
 - **Turnkey On-Premise Appliance Daemon:** Air-gapped Windows Service / Linux `systemd` runtime with thermal/XID self-healing and hard 15A/20A circuit budgets.
 - **Category Exclusivity & Strategic Priority:** Protected vertical/regional exclusivity during pilot plus priority access to commercial OEM licensing and strategic IP opportunities.
 
-**To request a Founding Partner slot:** Open a [GitHub Issue labeled `commercial-eval`](https://github.com/chrisu2/wattwise/issues/new?labels=commercial-eval&title=Founding+Partner+Inquiry) (or reach out via GitHub Discussions on `chrisu2/wattwise`) with:
+**To request a Founding Partner slot:** Contact **Chris Underwood** (`chris@wattscaler.com` · `678-857-8090`), visit **[wattscaler.com](https://wattscaler.com)**, or open a [GitHub Issue labeled `commercial-eval`](https://github.com/chrisu2/wattscaler/issues/new?labels=commercial-eval&title=Founding+Partner+Inquiry) with:
 1. Your GPU model(s) and count
 2. Inference stack (`vLLM`, `Ollama`, `llama.cpp`, `TensorRT-LLM`)
 3. Deployment environment (on-prem edge appliance vs. datacenter rack)

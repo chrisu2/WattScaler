@@ -1,4 +1,4 @@
-# WattWise — Client Intake, Reference Hardware & Low-Touch SOW
+# WattScaler — Client Intake, Reference Hardware & Low-Touch SOW
 
 A standardized, 10-minute discovery and low-touch deployment framework for **MSPs, Warehouse/Clinic Integrators, and Enterprise Edge Teams** standing up power-capped, air-gapped local AI appliances.
 
@@ -11,7 +11,7 @@ A standardized, 10-minute discovery and low-touch deployment framework for **MSP
 | **1** | **Primary Workload** | Document/EMR summarization, RAG over SOPs/logs, vision/OCR, or internal chat/code? | Determines model class (`8B` vs `32B–70B`) and context length (`4k–32k`) |
 | **2** | **Peak Concurrency** | How many simultaneous users or automated jobs hit the box during peak shift? | Sets VRAM headroom, GPU count, and phase-aware batching targets |
 | **3** | **Security & Air-Gap** | HIPAA / FDA 21 CFR Part 11 / ITAR / zero cloud egress required? | Confirms 100% local Ollama/vLLM + local Open WebUI with zero external calls |
-| **4** | **Power & Closet Limits** | Standard 15A/120V office outlet (1,440 W safe), 20A (1,920 W), or datacenter rack? Acoustic limits? | Sets WattWise core-clock knee (`1200–1500 MHz`), thermal cap (`78°C`), and chassis |
+| **4** | **Power & Closet Limits** | Standard 15A/120V office outlet (1,440 W safe), 20A (1,920 W), or datacenter rack? Acoustic limits? | Sets WattScaler core-clock knee (`1200–1500 MHz`), thermal cap (`78°C`), and chassis |
 | **5** | **App Integration** | Browser UI (Open WebUI) or API integration into ERP, EMR, WMS, or camera pipeline? | Points existing OpenAI-compatible clients to `http://127.0.0.1:11435/v1` |
 | **6** | **Existing GPUs vs. New Box** | Do you already own NVIDIA GPUs to retrofit, or need a turnkey new appliance? | `$0` HW capex retrofit vs. direct-vendor pass-through hardware tier |
 
@@ -36,15 +36,18 @@ Designed for predictable margin and **zero on-site truck rolls**:
 
 | Line Item | Fee | Scope & SLA |
 |---|---:|---|
-| **One-Time Stand-Up & Calibration** | **$2,500 – $7,500** | Remote installation of Ollama/vLLM + Open WebUI + WattWise NVML proxy, `--calibrate` efficiency-knee tuning on site silicon, 3-way A/B proof report, Windows Service / Linux `systemd` setup, and Prometheus `/metrics` hookup |
-| **Annual License & Remote Maintenance** | **$3,000 – $6,000 / yr / node** | Commercial WattWise runtime license, thermal watchdog & driver-update compatibility, quarterly model/calibration check-ins, and **next-business-day remote support** (no on-site truck rolls; hardware RMAs handled by OEM) |
+| **One-Time Stand-Up & Calibration** | **$2,500 – $7,500** | Remote installation of Ollama/vLLM + Open WebUI + WattScaler NVML proxy, `--calibrate` efficiency-knee tuning on site silicon, 3-way A/B proof report, Windows Service / Linux `systemd` setup, and Prometheus `/metrics` hookup |
+| **Annual License & Remote Maintenance** | **$3,000 – $6,000 / yr / node** | Commercial WattScaler runtime license, thermal watchdog & driver-update compatibility, quarterly model/calibration check-ins, and **next-business-day remote support** (no on-site truck rolls; hardware RMAs handled by OEM) |
 
 ---
 
 ## 4. Founding Partner Zero-PII Telemetry Opt-In (v2.0+ Access)
 
-Partners may optionally run `python wattwise.py --export-telemetry` (or click **Export Zero-PII Hardware Profile** in the console) to generate a human-readable `wattwise_hardware_telemetry.json` containing **only** anonymized silicon/power/thermal metrics (**zero prompts, zero hostnames, zero IPs, zero business data**).
+Partners may optionally run `python wattscaler.py --export-telemetry` (or click **Export Zero-PII Hardware Profile** in the console) to generate a human-readable `wattscaler_hardware_telemetry.json` containing **only** anonymized silicon/power/thermal metrics (**zero prompts, zero hostnames, zero IPs, zero business data**).
 
 Opting in unlocks **Founding Partner** benefits:
 - Priority access to **v2.0+ exclusives** (Predictive XID/Failure Pre-Emption, Multi-GPU Prefill/Decode Disaggregation, SLA-Aware Dynamic Model Routing, Utility Peak-Tariff Demand-Response, and AMD ROCm support).
 - Custom SKU calibration and protected vertical/regional category exclusivity during pilot.
+
+---
+**Website:** [wattscaler.com](https://wattscaler.com) · **Repo:** [github.com/chrisu2/wattscaler](https://github.com/chrisu2/wattscaler) · **Contact:** Chris Underwood · `chris@wattscaler.com` · `678-857-8090`

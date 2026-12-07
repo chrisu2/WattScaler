@@ -1,12 +1,12 @@
-r"""WattWise Phase-Aware Streaming Proxy & 3-Way Long-Prompt RAG Benchmark.
+r"""WattScaler Phase-Aware Streaming Proxy & 3-Way Long-Prompt RAG Benchmark.
 
 Transparent HTTP streaming proxy on http://127.0.0.1:11435 -> Ollama http://127.0.0.1:11434.
 Unlocks GPU SM clocks during compute-bound prefill and locks to knee_mhz (default 1500 MHz)
 on the first streamed token for memory-bound decode using sub-millisecond native NVML.
 
 Usage (Run PowerShell as Administrator for NVML clock locking):
-  python F:\wattwise\wattwise_proxy.py --knee 1500
-  python F:\wattwise\wattwise_proxy.py --phase-bench --model llama3.1:8b --knee 1500
+  python F:\wattscaler\wattscaler_proxy.py --knee 1500
+  python F:\wattscaler\wattscaler_proxy.py --phase-bench --model llama3.1:8b --knee 1500
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from nvml_ctrl import NVMLController, NVMLError
 
 UPSTREAM_HOST = "127.0.0.1"
 UPSTREAM_PORT = 11434
-PROFILE_PATH = Path(__file__).resolve().parent / "wattwise_profile.json"
+PROFILE_PATH = Path(__file__).resolve().parent / "wattscaler_profile.json"
 
 
 def _build_rag_prompt() -> str:
@@ -201,24 +201,24 @@ class PhaseController:
     def prometheus_metrics(self) -> str:
         s = self.stats()
         lines = [
-            "# HELP wattwise_gpu_power_watts Live NVIDIA GPU power draw in watts",
-            "# TYPE wattwise_gpu_power_watts gauge",
-            f"wattwise_gpu_power_watts {s['power_w']}",
-            "# HELP wattwise_gpu_temp_celsius Live NVIDIA GPU temperature in Celsius",
-            "# TYPE wattwise_gpu_temp_celsius gauge",
-            f"wattwise_gpu_temp_celsius {s['temp_c']}",
-            "# HELP wattwise_sm_clock_mhz Live NVIDIA GPU SM clock in MHz",
-            "# TYPE wattwise_sm_clock_mhz gauge",
-            f"wattwise_sm_clock_mhz {s['sm_clock_mhz']}",
-            "# HELP wattwise_phase_switches_total Total NVML prefill/decode clock switches",
-            "# TYPE wattwise_phase_switches_total counter",
-            f"wattwise_phase_switches_total {s['phase_switches']}",
-            "# HELP wattwise_tokens_per_watt Most recent measured inference tokens per watt",
-            "# TYPE wattwise_tokens_per_watt gauge",
-            f"wattwise_tokens_per_watt {s['tokens_per_watt']}",
-            "# HELP wattwise_thermal_throttles_total Total thermal watchdog step-downs",
-            "# TYPE wattwise_thermal_throttles_total counter",
-            f"wattwise_thermal_throttles_total {s['thermal_throttles']}",
+            "# HELP wattscaler_gpu_power_watts Live NVIDIA GPU power draw in watts",
+            "# TYPE wattscaler_gpu_power_watts gauge",
+            f"wattscaler_gpu_power_watts {s['power_w']}",
+            "# HELP wattscaler_gpu_temp_celsius Live NVIDIA GPU temperature in Celsius",
+            "# TYPE wattscaler_gpu_temp_celsius gauge",
+            f"wattscaler_gpu_temp_celsius {s['temp_c']}",
+            "# HELP wattscaler_sm_clock_mhz Live NVIDIA GPU SM clock in MHz",
+            "# TYPE wattscaler_sm_clock_mhz gauge",
+            f"wattscaler_sm_clock_mhz {s['sm_clock_mhz']}",
+            "# HELP wattscaler_phase_switches_total Total NVML prefill/decode clock switches",
+            "# TYPE wattscaler_phase_switches_total counter",
+            f"wattscaler_phase_switches_total {s['phase_switches']}",
+            "# HELP wattscaler_tokens_per_watt Most recent measured inference tokens per watt",
+            "# TYPE wattscaler_tokens_per_watt gauge",
+            f"wattscaler_tokens_per_watt {s['tokens_per_watt']}",
+            "# HELP wattscaler_thermal_throttles_total Total thermal watchdog step-downs",
+            "# TYPE wattscaler_thermal_throttles_total counter",
+            f"wattscaler_thermal_throttles_total {s['thermal_throttles']}",
         ]
         return "\n".join(lines) + "\n"
 
@@ -263,18 +263,34 @@ def _chunk_has_token(line: bytes) -> bool:
     try:
         obj = json.loads(payload.decode("utf-8", errors="ignore"))
         choices = obj.get("choices") or []
-        if not choices:
-            return False
-        c0 = choices[0]
-        text = c0.get("text")
-        if text:
-            return True
-        delta = c0.get("delta") or {}
-        if delta.get("content"):
-            return True
+        if choices:
+            c0 = choices[0]
+            if c0.get("text"):
+                return True
+            delta = c0.get("delta") or {}
+            if delta.get("content") or delta.get("reasoning_content"):
+                return True
+        # Anthropic SSE streaming messages
+        if obj.get("type") == "content_block_delta":
+            d = obj.get("delta") or {}
+            if d.get("text") or d.get("thinking"):
+                return True
     except Exception:
         return False
     return False
+
+
+def _is_infer_path(path: str) -> bool:
+    p = path.split("?", 1)[0].rstrip("/")
+    return p.endswith(("/v1/completions", "/v1/chat/completions", "/v1/messages"))
+
+
+def _parse_upstream(url: str) -> tuple[str, int, str]:
+    u = urllib.parse.urlparse(url if "://" in url else f"http://{url}")
+    host = u.hostname or "127.0.0.1"
+    port = u.port or (443 if u.scheme == "https" else 80)
+    base = u.path.rstrip("/")
+    return host, port, base
 
 
 def make_proxy_server(
@@ -288,7 +304,7 @@ def make_proxy_server(
         protocol_version = "HTTP/1.1"
 
         def do_GET(self) -> None:
-            if self.path == "/wattwise/stats":
+            if self.path == "/wattscaler/stats":
                 data = json.dumps(ctrl.stats()).encode()
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
@@ -312,9 +328,7 @@ def make_proxy_server(
         def _forward(self, method: str) -> None:
             length = int(self.headers.get("Content-Length", "0") or 0)
             body = self.rfile.read(length) if length > 0 else b""
-            is_infer = method == "POST" and (
-                self.path.startswith("/v1/completions") or self.path.startswith("/v1/chat/completions")
-            )
+            is_infer = method == "POST" and _is_infer_path(self.path)
             saw_first_token = False
             is_long = True
             if is_infer:
@@ -397,21 +411,41 @@ class NVMLPowerSampler:
         return statistics.mean(self.samples) if self.samples else self.nvml.get_power_w()
 
 
-def _stream_completion(host: str, port: int, model: str, prompt: str, max_tokens: int) -> dict[str, float]:
-    body = json.dumps({
-        "model": model,
-        "prompt": prompt,
-        "max_tokens": max_tokens,
-        "temperature": 0.2,
-        "stream": True,
-        "options": {"num_ctx": 4096},
-    }).encode()
+def _stream_completion(
+    host: str,
+    port: int,
+    model: str,
+    prompt: str,
+    max_tokens: int,
+    base_path: str = "",
+    use_chat: bool = False,
+) -> dict[str, float]:
+    if use_chat:
+        endpoint_path = f"{base_path}/chat/completions" if base_path.endswith("/v1") else f"{base_path}/v1/chat/completions"
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": [{"role": "user", "content": prompt}],
+            "max_tokens": max_tokens,
+            "temperature": 0.2,
+            "stream": True,
+        }
+    else:
+        endpoint_path = f"{base_path}/completions" if base_path.endswith("/v1") else f"{base_path}/v1/completions"
+        payload = {
+            "model": model,
+            "prompt": prompt,
+            "max_tokens": max_tokens,
+            "temperature": 0.2,
+            "stream": True,
+            "options": {"num_ctx": 4096},
+        }
+    body = json.dumps(payload).encode()
     conn = http.client.HTTPConnection(host, port, timeout=300)
     t0 = time.perf_counter()
     t_first: float | None = None
     tokens = 0
     try:
-        conn.request("POST", "/v1/completions", body=body, headers={"Content-Type": "application/json"})
+        conn.request("POST", endpoint_path, body=body, headers={"Content-Type": "application/json"})
         resp = conn.getresponse()
         if resp.status != 200:
             raise RuntimeError(f"HTTP {resp.status}: {resp.read().decode(errors='replace')}")
@@ -501,10 +535,18 @@ def run_sweep_prefill(gpu_idx: int, model: str, decode_knee_mhz: int = 1500) -> 
 
 
 def run_phase_benchmark(
-    gpu_idx: int, model: str, knee_mhz: int, prefill_knee_mhz: int | None, max_tokens: int, runs: int
+    gpu_idx: int,
+    model: str,
+    knee_mhz: int,
+    prefill_knee_mhz: int | None,
+    max_tokens: int,
+    runs: int,
+    upstream: str = "http://127.0.0.1:11434",
 ) -> None:
+    u_host, u_port, u_base = _parse_upstream(upstream)
+    use_chat = "/inference/v1" in u_base or u_port != 11434
     with NVMLController(gpu_idx) as nvml:
-        print(f"GPU {gpu_idx}: {nvml.get_name()}")
+        print(f"GPU {gpu_idx}: {nvml.get_name()} | Upstream: {upstream} (chat={use_chat})")
         try:
             t_l = nvml.lock_clock(knee_mhz, 210)
             t_u = nvml.unlock_clock()
@@ -514,19 +556,19 @@ def run_phase_benchmark(
             return
 
         ctrl = PhaseController(nvml, knee_mhz=knee_mhz, prefill_knee_mhz=prefill_knee_mhz)
-        srv = make_proxy_server(ctrl, "127.0.0.1", 11435)
+        srv = make_proxy_server(ctrl, "127.0.0.1", 11435, upstream_host=u_host, upstream_port=u_port)
         srv_thread = threading.Thread(target=srv.serve_forever, daemon=True)
         srv_thread.start()
 
         pf_lbl = f"{prefill_knee_mhz}" if prefill_knee_mhz else "Unlocked"
         try:
-            print(f"Warming up {model} on Ollama (untimed, cache-busted)...")
-            _stream_completion(UPSTREAM_HOST, UPSTREAM_PORT, model, _build_rag_prompt(), 16)
+            print(f"Warming up {model} on {upstream} (untimed, cache-busted)...")
+            _stream_completion(u_host, u_port, model, _build_rag_prompt(), 16, base_path=u_base, use_chat=use_chat)
 
             modes = [
-                ("A. Stock (Unlocked)", UPSTREAM_HOST, UPSTREAM_PORT, "stock"),
-                (f"B. Static Lock ({knee_mhz} MHz)", UPSTREAM_HOST, UPSTREAM_PORT, "static"),
-                (f"C. WattWise Dual-Knee ({pf_lbl}/{knee_mhz} MHz)", "127.0.0.1", 11435, "phase"),
+                ("A. Stock (Unlocked)", u_host, u_port, "stock"),
+                (f"B. Static Lock ({knee_mhz} MHz)", u_host, u_port, "static"),
+                (f"C. WattScaler Dual-Knee ({pf_lbl}/{knee_mhz} MHz)", "127.0.0.1", 11435, "phase"),
             ]
             summary: list[dict[str, Any]] = []
 
@@ -545,7 +587,7 @@ def run_phase_benchmark(
                     sampler = NVMLPowerSampler(nvml, interval_s=0.05)
                     sampler.start()
                     try:
-                        m = _stream_completion(host, port, model, prompt, max_tokens)
+                        m = _stream_completion(host, port, model, prompt, max_tokens, base_path=u_base, use_chat=use_chat)
                     finally:
                         avg_w = sampler.stop()
                     energy_j = avg_w * m["total_s"]
@@ -699,7 +741,7 @@ def run_concurrent_stress(
             modes = [
                 ("A. Stock (Unlocked)", UPSTREAM_HOST, UPSTREAM_PORT, "stock"),
                 (f"B. Static Lock ({knee_mhz} MHz)", UPSTREAM_HOST, UPSTREAM_PORT, "static"),
-                (f"C. WattWise Dual-Knee ({pf_lbl}/{knee_mhz} MHz)", "127.0.0.1", 11435, "phase"),
+                (f"C. WattScaler Dual-Knee ({pf_lbl}/{knee_mhz} MHz)", "127.0.0.1", 11435, "phase"),
             ]
             summary: list[dict[str, Any]] = []
 
@@ -781,13 +823,14 @@ def _load_saved_knees(default_decode: int = 1500, default_prefill: int = 2250) -
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description="WattWise 3-State Dual-Knee NVML Streaming Proxy")
+    p = argparse.ArgumentParser(description="WattScaler 3-State Dual-Knee NVML Streaming Proxy")
     p.add_argument("--gpu", type=int, default=0)
     p.add_argument("--port", type=int, default=11435)
+    p.add_argument("--upstream", type=str, default="http://127.0.0.1:11434", help="Upstream backend URL (Ollama, vLLM, or Magnitude)")
     p.add_argument("--knee", type=int, default=None, help="Decode core-clock lock MHz")
     p.add_argument("--prefill-knee", type=int, default=None, help="Prefill core-clock lock MHz")
     p.add_argument("--max-temp", type=int, default=78, help="Thermal watchdog threshold in Celsius")
-    p.add_argument("--calibrate", action="store_true", help="Auto-calibrate decode knee and save wattwise_profile.json")
+    p.add_argument("--calibrate", action="store_true", help="Auto-calibrate decode knee and save wattscaler_profile.json")
     p.add_argument("--sweep-prefill", action="store_true", help="Sweep prefill clocks to discover prefill_knee_mhz")
     p.add_argument("--phase-bench", action="store_true", help="Run 3-way A/B/C RAG benchmark")
     p.add_argument("--concurrent-stress", action="store_true", help="Run 4-user staggered concurrent RAG stress test")
@@ -809,23 +852,24 @@ def main() -> None:
         return
 
     if args.phase_bench:
-        run_phase_benchmark(args.gpu, args.model, knee, prefill_knee, args.max_tokens, args.runs)
+        run_phase_benchmark(args.gpu, args.model, knee, prefill_knee, args.max_tokens, args.runs, upstream=args.upstream)
         return
 
     if args.concurrent_stress:
         run_concurrent_stress(args.gpu, args.model, knee, prefill_knee, args.max_tokens)
         return
 
+    u_host, u_port, _ = _parse_upstream(args.upstream)
     with NVMLController(args.gpu) as nvml:
         ctrl = PhaseController(nvml, knee_mhz=knee, prefill_knee_mhz=prefill_knee)
         watchdog = ThermalWatchdog(ctrl, max_temp_c=args.max_temp, interval_s=2.0)
         watchdog.start()
-        srv = make_proxy_server(ctrl, "127.0.0.1", args.port)
+        srv = make_proxy_server(ctrl, "127.0.0.1", args.port, upstream_host=u_host, upstream_port=u_port)
         print(
-            f"WattWise Dual-Knee Proxy listening on http://127.0.0.1:{args.port} -> Ollama :11434 "
+            f"WattScaler Dual-Knee Proxy listening on http://127.0.0.1:{args.port} -> {args.upstream} "
             f"(prefill={prefill_knee} MHz, decode={knee} MHz, max_temp={args.max_temp}C)"
         )
-        print(f"Live stats: http://127.0.0.1:{args.port}/wattwise/stats | Prometheus: http://127.0.0.1:{args.port}/metrics")
+        print(f"Live stats: http://127.0.0.1:{args.port}/wattscaler/stats | Prometheus: http://127.0.0.1:{args.port}/metrics")
         try:
             srv.serve_forever()
         except KeyboardInterrupt:
