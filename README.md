@@ -71,6 +71,15 @@ Proves atomic `prefill_inflight` tracking + 3-state Dual-Knee control under over
 | **B. Static Lock (`1500 MHz`)** | `7,763 ms` | `14,134 ms` | `55.34` | `96.8 W` | `1,791 J` | `0.5718` | `+46.3%` | `+27.6%` |
 | **C. WattScaler Dual-Knee (`2250/1500 MHz`)** ⭐ | **`6,126 ms`** | **`11,231 ms`** | **`66.24`** | **`120.9 W` (`-29.7%`)** | **`1,868 J` (`-18.2%`)** | **`0.5481`** | **`+16.3%`** | **`+22.3%`** |
 
+### 5. 74B Sparse MoE Proof on Magnitude (`NVIDIA-Nemotron-3.5-Bolt-74B-A9B-24GB`, Rust Daemon, 50 ms NVML)
+Proves WattScaler is **backend-agnostic and architecture-agnostic** — cutting a 74B MoE model to **68.2 W (`-39.7%` power, `+56.4%` tok/W)** while retaining **94% of Stock decode speed**:
+
+| Mode | TTFT (ms) | Decode tok/s | Avg Power | Total Energy | Tokens/Watt | TTFT vs. Stock | Tok/W Gain |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **A. Stock (Unlocked)** | `2,301.4` | `9.68` | `113.1 W` | `546.2 J` | `0.0856` | `+0.0%` | `+0.0%` |
+| **B. Static Lock (`1500 MHz`)** | `3,928.7` | `8.93` | `54.8 W` | `353.6 J` | `0.1629` | `+70.7%` | `+90.3%` |
+| **C. WattScaler Dual-Knee (`2250/1500 MHz`)** ⭐ | **`2,735.9`** | **`9.10`** | **`68.2 W` (`-39.7%`)** | **`369.7 J` (`-32.3%`)** | **`0.1339`** | **`+18.9%` (3.7× tighter)** | **`+56.4%`** |
+
 ---
 
 ## 60-Second Reproduction (Windows / Linux + NVIDIA GPU + Ollama)
