@@ -2,6 +2,8 @@
 
 **3-State Dual-Knee NVML Controller (`2250 / 1500 MHz`, `1.59 ms` native switching) — zero dependencies, zero changes to Ollama/vLLM.**
 
+> **Notice — Public Single-GPU Evaluation Harness Only:** This public repository is released under the **PolyForm Noncommercial 1.0.0** license strictly for **local, single-GPU (`--gpu 0`, `127.0.0.1` only) testing and benchmark verification**. It intentionally blocks multi-GPU servers, remote/LAN upstreams, Active Directory domains, and Kubernetes/Slurm clusters. The **production WattScaler Commercial & OEM Engine** (private compiled native Rust binary, multi-GPU disaggregation, corporate network & datacenter support) is maintained in a private repository — contact **Chris Underwood** (`chris@wattscaler.com` · `678-857-8090` · **[wattscaler.com](https://wattscaler.com)**) for commercial evaluation or OEM licensing.
+
 > **Breakthrough on RTX 5070 (`llama3.1:8b`):** WattScaler Dual-Knee uses **less total energy (`415.0 J`) than even Static `1500 MHz` (`436.5 J`)** while cutting TTFT latency penalty by **5.6×** (`+9.9%` vs. `+55.6%`), and delivers **4× the dollar and heat savings of `nvidia-smi -pl`** (`-50.4%` active power, `+58–62%` tok/W on batched decode).
 
 ---
