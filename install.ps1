@@ -15,6 +15,11 @@ $py = (Get-Command python -ErrorAction Stop).Source
 & $py --version
 & nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
 
+# 1.5 Configure Ollama Flash Attention + Q8_0 KV Cache for lower VRAM bandwidth
+[Environment]::SetEnvironmentVariable("OLLAMA_FLASH_ATTENTION", "1", "Machine")
+[Environment]::SetEnvironmentVariable("OLLAMA_KV_CACHE_TYPE", "q8_0", "Machine")
+Write-Host "Configured OLLAMA_FLASH_ATTENTION=1 and OLLAMA_KV_CACHE_TYPE=q8_0 (restart Ollama to apply)." -ForegroundColor Green
+
 # 2. Auto-calibrate GPU efficiency knees (writes wattscaler_profile.json)
 Write-Host "`nRunning auto-calibration (--sweep-prefill)..." -ForegroundColor Cyan
 try {
