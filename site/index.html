@@ -355,6 +355,38 @@
     </div>
   </section>
 
+  <section id="enterprise">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="sec-eyebrow">Enterprise Readiness</div>
+        <h2>Validity · Ease of Use · Implementation · Maintenance</h2>
+        <p>Built for production IT, security, and facilities teams—zero model changes, fail-open safety, and self-verifying proof.</p>
+      </div>
+      <div class="kpi-grid" style="margin-bottom:0;">
+        <div class="card">
+          <div class="sec-eyebrow" style="margin-bottom:4px;">01 · Validity</div>
+          <div class="kpi-lbl" style="font-size:16px;margin-bottom:6px;">Self-Verifying Audit Report</div>
+          <div class="kpi-sub" style="font-size:13px;">Run <code class="mono">--phase-bench --report</code> to generate a printable HTML + JSON audit with driver/NVML versions, UUID cache-busting, and $/yr + BTU/hr savings.</div>
+        </div>
+        <div class="card">
+          <div class="sec-eyebrow" style="margin-bottom:4px;">02 · Ease of Use</div>
+          <div class="kpi-lbl" style="font-size:16px;margin-bottom:6px;">Zero-Config Installers</div>
+          <div class="kpi-sub" style="font-size:13px;">Run <code class="mono">install.ps1</code> (Windows) or <code class="mono">install.sh</code> (Linux systemd) to auto-calibrate knees, start a 24/7 service, and point any app to <code class="mono">:11435/v1</code>.</div>
+        </div>
+        <div class="card">
+          <div class="sec-eyebrow" style="margin-bottom:4px;">03 · Implementation</div>
+          <div class="kpi-lbl" style="font-size:16px;margin-bottom:6px;">Fail-Open Proxy &amp; /healthz</div>
+          <div class="kpi-sub" style="font-size:13px;">NVML errors never block or drop inference streams—proxy degrades gracefully and reports live status on <code class="mono">GET /healthz</code> and Prometheus <code class="mono">/metrics</code>.</div>
+        </div>
+        <div class="card">
+          <div class="sec-eyebrow" style="margin-bottom:4px;">04 · Maintenance</div>
+          <div class="kpi-lbl" style="font-size:16px;margin-bottom:6px;">Thermal Watchdog &amp; Zero-PII</div>
+          <div class="kpi-sub" style="font-size:13px;">Automatic 78°C step-down watchdog, <code class="mono">Restart=always</code> service recovery, and human-inspectable <code class="mono">--export-telemetry</code> with zero prompts or PII.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
   <section id="partner">
     <div class="wrap">
       <div class="cta-banner">

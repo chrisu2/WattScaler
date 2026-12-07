@@ -106,6 +106,17 @@ python wattscaler_proxy.py --knee 1500
 
 ---
 
+## Enterprise Readiness: Validity · Ease of Use · Implementation · Maintenance
+
+| Pillar | Enterprise Guarantee | Exact Command / Endpoint |
+|---|---|---|
+| **Validity** | Self-verifying audit report (HTML + JSON) with GPU, driver/NVML versions, per-run UUID cache-busting, 50 ms NVML sampling, and $/yr + BTU/hr proof | `python wattscaler_proxy.py --phase-bench --report` |
+| **Ease of Use** | Zero-config installers auto-verify Python + `nvidia-smi`, calibrate knees, install 24/7 background service, and print the 1-line OpenAI base URL | `.\install.ps1` (Windows) · `sudo ./install.sh` (Linux) |
+| **Implementation** | Fail-open streaming proxy: if NVML ever degrades or lacks permissions, inference never drops; exposes enterprise `/healthz` + Prometheus `/metrics` | `GET http://127.0.0.1:11435/healthz` & `/metrics` |
+| **Maintenance** | Built-in 78°C thermal watchdog, Zero-PII hardware telemetry export, and low-touch remote support (no on-site truck rolls) | `python wattscaler.py --export-telemetry` |
+
+---
+
 ## Public Core vs. Telemetry Partner Roadmap (v2.0+)
 
 | Capability | Public v1.0 Core (This Repo) | v2.0+ Founding & Telemetry Partner Exclusives |

@@ -94,6 +94,26 @@ class NVMLController:
         self._check(self._lib.nvmlDeviceGetName(self._handle, buf, ctypes.c_uint(96)), "nvmlDeviceGetName")
         return buf.value.decode(errors="replace")
 
+    def get_driver_version(self) -> str:
+        if not (self._lib and self._initialized):
+            return "unknown"
+        try:
+            buf = ctypes.create_string_buffer(80)
+            self._check(self._lib.nvmlSystemGetDriverVersion(buf, ctypes.c_uint(80)), "nvmlSystemGetDriverVersion")
+            return buf.value.decode(errors="replace")
+        except Exception:
+            return "unknown"
+
+    def get_nvml_version(self) -> str:
+        if not (self._lib and self._initialized):
+            return "unknown"
+        try:
+            buf = ctypes.create_string_buffer(80)
+            self._check(self._lib.nvmlSystemGetNVMLVersion(buf, ctypes.c_uint(80)), "nvmlSystemGetNVMLVersion")
+            return buf.value.decode(errors="replace")
+        except Exception:
+            return "unknown"
+
     def get_power_w(self) -> float:
         assert self._lib and self._initialized
         mw = ctypes.c_uint()

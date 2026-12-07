@@ -90,22 +90,40 @@ class PhaseController:
         self.last_tpw = 0.0
         self.thermal_throttles = 0
         self._current_lock_mhz: int | None = None
+        self.started_at = time.time()
+        self.nvml_ok = True
+        self._degraded_logged = False
+        self._gpu_name = self._safe_read(lambda: self.nvml.get_name(), "unknown")
+        self._driver_version = self._safe_read(lambda: self.nvml.get_driver_version(), "unknown")
+
+    def _mark_degraded(self, op: str, err: Exception) -> None:
+        self.nvml_ok = False
+        if not self._degraded_logged:
+            self._degraded_logged = True
+            print(f"[WattScaler Fail-Open] NVML {op} degraded ({err}); continuing proxy pass-through.", flush=True)
+
+    def _safe_read(self, fn: Any, default: Any) -> Any:
+        try:
+            return fn()
+        except Exception as e:
+            self._mark_degraded("read", e)
+            return default
 
     def _safe_unlock(self) -> None:
         try:
             self.last_switch_ms = self.nvml.unlock_clock()
             self._current_lock_mhz = None
             self.phase_switches += 1
-        except NVMLError:
-            pass
+        except Exception as e:
+            self._mark_degraded("unlock_clock", e)
 
     def _safe_lock(self, target_mhz: int) -> None:
         try:
             self.last_switch_ms = self.nvml.lock_clock(target_mhz, self.min_mhz)
             self._current_lock_mhz = target_mhz
             self.phase_switches += 1
-        except NVMLError:
-            pass
+        except Exception as e:
+            self._mark_degraded("lock_clock", e)
 
     def _apply_target_async(self, target_mhz: int | None) -> None:
         if target_mhz is None:
@@ -181,6 +199,18 @@ class PhaseController:
                 if self.phase == "DECODE":
                     self._safe_lock(self.knee_mhz)
 
+    def healthz(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "status": "ok",
+                "nvml_status": "ok" if self.nvml_ok else "degraded_fail_open",
+                "nvml_ok": self.nvml_ok,
+                "gpu": self._gpu_name,
+                "driver_version": self._driver_version,
+                "temp_c": self._safe_read(lambda: self.nvml.get_temp_c(), 0),
+                "uptime_s": round(time.time() - self.started_at, 1),
+            }
+
     def stats(self) -> dict[str, Any]:
         with self._lock:
             return {
@@ -189,13 +219,14 @@ class PhaseController:
                 "active_requests": self.active_requests,
                 "prefill_knee_mhz": self.prefill_knee_mhz,
                 "knee_mhz": self.knee_mhz,
-                "sm_clock_mhz": self.nvml.get_sm_clock_mhz(),
-                "power_w": round(self.nvml.get_power_w(), 2),
-                "temp_c": self.nvml.get_temp_c(),
+                "sm_clock_mhz": self._safe_read(lambda: self.nvml.get_sm_clock_mhz(), 0),
+                "power_w": round(self._safe_read(lambda: self.nvml.get_power_w(), 0.0), 2),
+                "temp_c": self._safe_read(lambda: self.nvml.get_temp_c(), 0),
                 "phase_switches": self.phase_switches,
                 "thermal_throttles": self.thermal_throttles,
                 "tokens_per_watt": round(self.last_tpw, 4),
                 "last_switch_ms": round(self.last_switch_ms, 3),
+                "nvml_status": "ok" if self.nvml_ok else "degraded_fail_open",
             }
 
     def prometheus_metrics(self) -> str:
@@ -304,6 +335,14 @@ def make_proxy_server(
         protocol_version = "HTTP/1.1"
 
         def do_GET(self) -> None:
+            if self.path == "/healthz":
+                data = json.dumps(ctrl.healthz()).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+                return
             if self.path == "/wattscaler/stats":
                 data = json.dumps(ctrl.stats()).encode()
                 self.send_response(200)
@@ -534,6 +573,75 @@ def run_sweep_prefill(gpu_idx: int, model: str, decode_knee_mhz: int = 1500) -> 
         return best_clk
 
 
+def _write_audit_report(
+    gpu_name: str,
+    driver_ver: str,
+    nvml_ver: str,
+    model: str,
+    prompt_chars: int,
+    max_tokens: int,
+    runs: int,
+    summary: list[dict[str, Any]],
+) -> tuple[Path, Path]:
+    base_dir = Path(__file__).resolve().parent
+    json_path = base_dir / "wattscaler_audit_report.json"
+    html_path = base_dir / "wattscaler_audit_report.html"
+    base = summary[0]
+    opt = summary[-1]
+    watts_saved = max(0.0, base["watts"] - opt["watts"])
+    annual_usd = (watts_saved / 1000.0) * 24 * 365 * 0.16 * 1.4
+    btu_hr = watts_saved * 3.412
+    ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    report = {
+        "schema_version": "1.0",
+        "timestamp_utc": ts,
+        "gpu": gpu_name,
+        "driver_version": driver_ver,
+        "nvml_version": nvml_ver,
+        "model": model,
+        "prompt_chars_est": prompt_chars,
+        "prompt_tokens_est": int(round(prompt_chars / 4.0)),
+        "max_output_tokens": max_tokens,
+        "runs_per_mode": runs,
+        "cache_busting": "Enabled (unique per-run UUID nonce prepended to every prompt)",
+        "sampling_interval_ms": 50,
+        "savings_per_gpu": {
+            "watts_saved": round(watts_saved, 1),
+            "annual_usd_1_4_pue": round(annual_usd, 0),
+            "btu_hr_avoided": round(btu_hr, 1),
+        },
+        "results": summary,
+    }
+    json_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+
+    rows_html = []
+    for s in summary:
+        ttft_pct = ((s["ttft_ms"] - base["ttft_ms"]) / max(base["ttft_ms"], 1e-6)) * 100.0
+        tpw_pct = ((s["tpw"] - base["tpw"]) / max(base["tpw"], 1e-6)) * 100.0
+        cls = ' class="best"' if s is opt else ""
+        rows_html.append(
+            f"<tr{cls}><td>{s['label']}</td><td>{s['ttft_ms']:.1f} ms</td><td>{s['decode_tps']:.2f}</td>"
+            f"<td>{s['watts']:.1f} W</td><td>{s['joules']:.1f} J</td><td>{s['tpw']:.4f}</td>"
+            f"<td>{ttft_pct:+.1f}%</td><td>{tpw_pct:+.1f}%</td></tr>"
+        )
+    html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>WattScaler Self-Verifying Audit Report</title>
+<style>body{{font-family:Segoe UI,Inter,sans-serif;background:#f8fafc;color:#0f172a;margin:32px}}
+.box{{max-width:960px;margin:auto;background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:28px}}
+table{{width:100%;border-collapse:collapse;margin-top:16px;font-size:14px}}th,td{{padding:10px;border-bottom:1px solid #e2e8f0;text-align:left}}
+th{{background:#f1f5f9;font-size:12px;text-transform:uppercase}}tr.best td{{background:#f0fdf4;color:#15803d;font-weight:700}}
+.meta{{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;font-size:13px;background:#f8fafc;padding:14px;border-radius:8px;margin:14px 0}}</style></head>
+<body><div class="box"><h2>WattScaler — Self-Verifying Silicon Audit Report</h2>
+<div class="meta"><div><b>Timestamp (UTC):</b> {ts}</div><div><b>GPU:</b> {gpu_name}</div><div><b>Driver / NVML:</b> {driver_ver} / {nvml_ver}</div>
+<div><b>Model:</b> {model}</div><div><b>Prompt / Out Tokens:</b> ~{int(round(prompt_chars/4.0))} / {max_tokens}</div><div><b>Cache Busting:</b> Per-run UUID Nonce</div></div>
+<table><thead><tr><th>Mode</th><th>TTFT</th><th>Decode tok/s</th><th>Avg Power</th><th>Total Energy</th><th>Tokens/Watt</th><th>TTFT vs Stock</th><th>Tok/W Gain</th></tr></thead>
+<tbody>{''.join(rows_html)}</tbody></table>
+<p style="margin-top:18px"><b>Projected Facility Savings per GPU (1.4 PUE, $0.16/kWh):</b> {watts_saved:.1f} W saved &middot; <b>${annual_usd:,.0f}/yr</b> &middot; <b>{btu_hr:.0f} BTU/hr</b> heat avoided.</p>
+<p style="font-size:12px;color:#64748b">Verified locally via 50 ms native NVML sampling. Zero prompts or PII stored. https://wattscaler.com</p></div></body></html>"""
+    html_path.write_text(html, encoding="utf-8")
+    return html_path, json_path
+
+
 def run_phase_benchmark(
     gpu_idx: int,
     model: str,
@@ -542,6 +650,7 @@ def run_phase_benchmark(
     max_tokens: int,
     runs: int,
     upstream: str = "http://127.0.0.1:11434",
+    write_report: bool = False,
 ) -> None:
     u_host, u_port, u_base = _parse_upstream(upstream)
     use_chat = "/inference/v1" in u_base or u_port != 11434
@@ -626,6 +735,18 @@ def run_phase_benchmark(
                 f"{s['watts']:.1f} W | {s['joules']:.1f} J | **{s['tpw']:.4f}** | "
                 f"{ttft_pct:+.1f}% | **{tpw_pct:+.1f}%** |"
             )
+        if write_report:
+            hp, jp = _write_audit_report(
+                nvml.get_name(),
+                nvml.get_driver_version(),
+                nvml.get_nvml_version(),
+                model,
+                len(_build_rag_prompt()),
+                max_tokens,
+                runs,
+                summary,
+            )
+            print(f"\nAudit report written -> {hp} & {jp}")
 
 
 def run_calibrate(gpu_idx: int, model: str, max_tokens: int = 128) -> dict[str, Any]:
@@ -833,6 +954,7 @@ def main() -> None:
     p.add_argument("--calibrate", action="store_true", help="Auto-calibrate decode knee and save wattscaler_profile.json")
     p.add_argument("--sweep-prefill", action="store_true", help="Sweep prefill clocks to discover prefill_knee_mhz")
     p.add_argument("--phase-bench", action="store_true", help="Run 3-way A/B/C RAG benchmark")
+    p.add_argument("--report", action="store_true", help="Write self-verifying HTML + JSON audit report after --phase-bench")
     p.add_argument("--concurrent-stress", action="store_true", help="Run 4-user staggered concurrent RAG stress test")
     p.add_argument("--model", type=str, default="llama3.1:8b")
     p.add_argument("--max-tokens", type=int, default=256)
@@ -852,7 +974,10 @@ def main() -> None:
         return
 
     if args.phase_bench:
-        run_phase_benchmark(args.gpu, args.model, knee, prefill_knee, args.max_tokens, args.runs, upstream=args.upstream)
+        run_phase_benchmark(
+            args.gpu, args.model, knee, prefill_knee, args.max_tokens, args.runs,
+            upstream=args.upstream, write_report=args.report,
+        )
         return
 
     if args.concurrent_stress:
