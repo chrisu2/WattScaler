@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>WattScaler — 3-State Dual-Knee NVML Inference Controller</title>
+  <meta name="description" content="Cut local AI GPU power & heat by 35–50% with 1.59 ms native NVML Prefill/Decode clock switching. Zero dependencies, zero model changes." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&family=Plus+Jakarta+Sans:wght@600;700;800&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #ffffff;
+      --bg-soft: #f8fafc;
+      --ink: #0f172a;
+      --muted: #475569;
+      --border: #e2e8f0;
+      --accent: #0284c7;
+      --accent-soft: #e0f2fe;
+      --green: #15803d;
+      --green-soft: #dcfce7;
+      --dark: #090d16;
+      --dark-card: #111827;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      color: var(--ink);
+      background: var(--bg);
+      line-height: 1.55;
+      -webkit-font-smoothing: antialiased;
+    }
+    h1, h2, h3, h4 { font-family: 'Plus Jakarta Sans', sans-serif; letter-spacing: -0.025em; margin: 0; }
+    code, pre, .mono { font-family: 'JetBrains Mono', monospace; }
+    a { color: inherit; text-decoration: none; }
+
+    /* Sticky frosted-glass navbar */
+    .nav {
+      position: sticky; top: 0; z-index: 50;
+      backdrop-filter: blur(14px);
+      background: rgba(255, 255, 255, 0.84);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav-inner {
+      max-width: 1140px; margin: 0 auto; padding: 14px 24px;
+      display: flex; align-items: center; justify-content: space-between;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-family: 'Plus Jakarta Sans', sans-serif; font-weight: 800; font-size: 19px; }
+    .nav-links { display: flex; align-items: center; gap: 24px; font-size: 14px; font-weight: 500; color: var(--muted); }
+    .nav-links a:hover { color: var(--ink); }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+      padding: 10px 18px; border-radius: 10px; font-size: 14px; font-weight: 600;
+      transition: all 0.15s ease; cursor: pointer; border: 1px solid transparent;
+    }
+    .btn-dark { background: var(--ink); color: #fff; }
+    .btn-dark:hover { background: #1e293b; }
+    .btn-outline { background: #fff; color: var(--ink); border-color: var(--border); }
+    .btn-outline:hover { border-color: #94a3b8; background: var(--bg-soft); }
+    .btn-sky { background: #38bdf8; color: #06131f; }
+    .btn-sky:hover { background: #7dd3fc; }
+
+    /* Hero with subtle architectural grid */
+    .hero {
+      background-image:
+        linear-gradient(to right, rgba(15, 23, 42, 0.04) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(15, 23, 42, 0.04) 1px, transparent 1px);
+      background-size: 40px 40px;
+      border-bottom: 1px solid var(--border);
+      padding: 72px 24px 80px;
+    }
+    .wrap { max-width: 1140px; margin: 0 auto; }
+    .hero-grid { display: grid; grid-template-columns: 1.08fr 0.92fr; gap: 44px; align-items: center; }
+    @media (max-width: 900px) { .hero-grid { grid-template-columns: 1fr; } .nav-links { display: none; } }
+
+    .pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      background: var(--green-soft); color: var(--green); margin-bottom: 18px;
+    }
+    .hero h1 { font-size: clamp(36px, 4.4vw, 52px); line-height: 1.08; margin-bottom: 18px; }
+    .hero p.lead { font-size: 18px; color: var(--muted); margin: 0 0 28px; max-width: 560px; }
+    .cta-row { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
+    .meta-strip { display: flex; flex-wrap: wrap; gap: 18px; font-size: 13px; color: var(--muted); }
+
+    /* Visual Architecture Card in Hero */
+    .arch-card {
+      background: var(--dark); color: #f1f5f9; border-radius: 18px;
+      padding: 24px; border: 1px solid #1e293b;
+      box-shadow: 0 24px 60px rgba(15, 23, 42, 0.16);
+    }
+    .arch-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+    .arch-badge { font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: rgba(56, 189, 248, 0.14); color: #38bdf8; }
+    .arch-proxy {
+      background: #111827; border: 1px solid #1f2937; border-radius: 12px;
+      padding: 14px 16px; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center;
+    }
+    .arch-split { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .arch-node { background: #111827; border-radius: 12px; padding: 14px; border: 1px solid #1f2937; }
+    .arch-node.prefill { border-color: rgba(56, 189, 248, 0.45); }
+    .arch-node.decode { border-color: rgba(34, 197, 94, 0.45); }
+    .arch-node .tag { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
+    .arch-node .mhz { font-size: 22px; font-weight: 800; font-family: 'Plus Jakarta Sans', sans-serif; margin: 4px 0; }
+    .arch-node p { margin: 0; font-size: 12px; color: #94a3b8; }
+
+    /* Sections */
+    section { padding: 72px 24px; }
+    section.soft { background: var(--bg-soft); border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+    .sec-head { max-width: 700px; margin-bottom: 36px; }
+    .sec-eyebrow { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--accent); margin-bottom: 8px; }
+    .sec-head h2 { font-size: 32px; margin-bottom: 10px; }
+    .sec-head p { margin: 0; color: var(--muted); font-size: 16px; }
+
+    /* KPI Strip */
+    .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; margin-bottom: 32px; }
+    .card {
+      background: #fff; border: 1px solid var(--border); border-radius: 14px; padding: 20px;
+      box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+    }
+    .kpi-val { font-family: 'Plus Jakarta Sans', sans-serif; font-size: 34px; font-weight: 800; color: var(--green); }
+    .kpi-val.sky { color: var(--accent); }
+    .kpi-lbl { font-size: 14px; font-weight: 600; margin-top: 4px; }
+    .kpi-sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+
+    /* Proof Table */
+    .tbl-wrap { overflow-x: auto; background: #fff; border: 1px solid var(--border); border-radius: 14px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { padding: 13px 16px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { background: var(--bg-soft); font-size: 12px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
+    tr.best td { background: #f0fdf4; font-weight: 600; color: var(--green); }
+    .bad { color: #b91c1c; font-weight: 600; }
+
+    /* Terminal Bar */
+    .term {
+      background: var(--dark); color: #e2e8f0; border-radius: 14px; padding: 22px 24px;
+      border: 1px solid #1e293b; font-size: 13px; overflow-x: auto; margin-top: 28px;
+    }
+    .term .c { color: #64748b; }
+    .term .cmd { color: #38bdf8; }
+
+    /* Interactive ROI Calculator */
+    .roi-controls { display: flex; flex-wrap: wrap; gap: 18px; align-items: end; margin-bottom: 22px; }
+    .roi-controls label { display: block; font-size: 12px; font-weight: 600; color: var(--muted); margin-bottom: 6px; }
+    .roi-controls input, .roi-controls select {
+      padding: 9px 12px; border: 1px solid var(--border); border-radius: 9px; font-size: 14px; font-family: inherit;
+    }
+    .qbtn {
+      padding: 8px 12px; border: 1px solid var(--border); background: #fff; border-radius: 8px;
+      font-size: 13px; font-weight: 600; cursor: pointer;
+    }
+    .qbtn:hover { background: var(--bg-soft); border-color: var(--accent); }
+
+    /* Dark Founding Partner CTA */
+    .cta-banner {
+      background: var(--dark); color: #f8fafc; border-radius: 20px; padding: 48px 40px;
+      display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 32px; align-items: center;
+      border: 1px solid #1e293b;
+    }
+    @media (max-width: 850px) { .cta-banner { grid-template-columns: 1fr; padding: 32px 24px; } }
+    .cta-banner h2 { font-size: 30px; margin-bottom: 12px; }
+    .cta-banner p { color: #94a3b8; margin: 0 0 22px; }
+    .cta-box { background: #111827; border: 1px solid #1f2937; border-radius: 14px; padding: 22px; font-size: 14px; }
+    .cta-box div { margin-bottom: 10px; }
+
+    footer { border-top: 1px solid var(--border); padding: 28px 24px; font-size: 13px; color: var(--muted); }
+    .foot-inner { max-width: 1140px; margin: 0 auto; display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="nav-inner">
+      <a href="#" class="brand">
+        <svg width="26" height="26" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <rect width="28" height="28" rx="7" fill="#0f172a"/>
+          <path d="M15.5 5L8.5 15.5H14L12.5 23L19.5 12.5H14L15.5 5Z" fill="#38bdf8"/>
+        </svg>
+        WattScaler
+      </a>
+      <nav class="nav-links">
+        <a href="#proof">Benchmarks</a>
+        <a href="#roi">Fleet ROI</a>
+        <a href="#reproduce">60s Verify</a>
+        <a href="#partner">Founding Partners</a>
+      </nav>
+      <a class="btn btn-dark" href="https://github.com/chrisu2/WattScaler" target="_blank" rel="noopener">GitHub Repo →</a>
+    </div>
+  </header>
+
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div>
+        <div class="pill">● Verified on RTX 5070 · 1.59 ms Native NVML Switch</div>
+        <h1>Cut Local AI Power &amp; Heat by 35–50% — Zero Model Changes.</h1>
+        <p class="lead">
+          Standard <code>nvidia-smi -pl</code> hits hardware floors (175 W on RTX 5070), while static underclocking stalls TTFT by +55.6%.
+          WattScaler is a zero-dependency 3-State Dual-Knee NVML proxy that delivers <strong>4× the savings of -pl</strong> with zero cloud egress.
+        </p>
+        <div class="cta-row">
+          <a class="btn btn-dark" href="#partner">Claim a Q1 Founding Partner Slot</a>
+          <a class="btn btn-outline" href="https://github.com/chrisu2/WattScaler" target="_blank" rel="noopener">Verify on Your GPU (60s)</a>
+        </div>
+        <div class="meta-strip">
+          <span>✓ Ollama / vLLM / Magnitude</span>
+          <span>✓ Zero external dependencies</span>
+          <span>✓ Zero-PII telemetry guarantee</span>
+        </div>
+      </div>
+
+      <div class="arch-card">
+        <div class="arch-top">
+          <span class="mono" style="font-size:13px;color:#94a3b8;">wattscaler_proxy.py :11435</span>
+          <span class="arch-badge">1.59 ms NVML ctypes</span>
+        </div>
+        <div class="arch-proxy">
+          <div>
+            <div style="font-weight:700;font-size:14px;">Transparent Streaming Proxy</div>
+            <div style="font-size:12px;color:#94a3b8;">Prompt-length gating + atomic <span class="mono">prefill_inflight</span></div>
+          </div>
+          <span class="mono" style="font-size:12px;color:#22c55e;">IDLE → 210 MHz</span>
+        </div>
+        <div class="arch-split">
+          <div class="arch-node prefill">
+            <div class="tag" style="color:#38bdf8;">1. Prefill (Compute-Bound)</div>
+            <div class="mhz">2250 MHz</div>
+            <p>Long prompts (&ge;1.2k chars). Cuts peak prefill power <strong>-31.5%</strong> with only +9.9% TTFT vs Stock.</p>
+          </div>
+          <div class="arch-node decode">
+            <div class="tag" style="color:#22c55e;">2. Decode (Memory-Bound)</div>
+            <div class="mhz">1500 MHz</div>
+            <p>Snaps on 1st streamed token. Keeps GDDR7 at 100% bandwidth while slashing power up to <strong>-50.4%</strong>.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section id="proof">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="sec-eyebrow">Verified Silicon Proof</div>
+        <h2>Live RTX 5070 Benchmarks (llama3.1:8b)</h2>
+        <p>Measured with 50–100 ms active NVML power sampling and per-run UUID cache-busted prompts.</p>
+      </div>
+
+      <div class="kpi-grid">
+        <div class="card"><div class="kpi-val">4×</div><div class="kpi-lbl">Savings vs. nvidia-smi -pl</div><div class="kpi-sub">$168/yr vs. $42/yr per GPU (1.4 PUE)</div></div>
+        <div class="card"><div class="kpi-val">-50.4%</div><div class="kpi-lbl">Active Decode Power</div><div class="kpi-sub">169.8 W → 84.2 W (+58.2% tok/W)</div></div>
+        <div class="card"><div class="kpi-val sky">415.0 J</div><div class="kpi-lbl">Lowest Total RAG Energy</div><div class="kpi-sub">Beats Static 1500 MHz (436.5 J)</div></div>
+        <div class="card"><div class="kpi-val sky">1.59 ms</div><div class="kpi-lbl">Native NVML Switch</div><div class="kpi-sub">Direct nvml.dll / libnvidia-ml ctypes</div></div>
+      </div>
+
+      <div class="tbl-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Workload &amp; Mode</th>
+              <th>Avg Power</th>
+              <th>Total Energy</th>
+              <th>Tokens / Watt</th>
+              <th>TTFT / Facility Impact</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Long-Prompt RAG (2.5k → 256): Stock Unlocked</td>
+              <td class="mono">171.4 W</td>
+              <td class="mono">586.5 J</td>
+              <td class="mono">0.5992</td>
+              <td>939.6 ms TTFT (baseline)</td>
+            </tr>
+            <tr>
+              <td>Long-Prompt RAG: Static Lock (1500 MHz)</td>
+              <td class="mono">100.5 W</td>
+              <td class="mono">436.5 J</td>
+              <td class="mono">0.8811 (+47.0%)</td>
+              <td class="bad">1,461.7 ms (+55.6% slower)</td>
+            </tr>
+            <tr class="best">
+              <td>WattScaler Dual-Knee (2250 / 1500 MHz) ★</td>
+              <td class="mono">111.1 W (-35.2%)</td>
+              <td class="mono">415.0 J (-29.2%)</td>
+              <td class="mono">0.7919 (+32.1%)</td>
+              <td>1,032.2 ms (+9.9% · 5.6× tighter)</td>
+            </tr>
+            <tr>
+              <td>Batched Decode (4-batch): Standard -pl 175 W Only</td>
+              <td class="mono">145.8 W (-12.8%)</td>
+              <td class="mono">1.555 J/tok</td>
+              <td class="mono">0.6431 (+14.8%)</td>
+              <td>Only $42/yr &amp; 73 BTU/hr saved</td>
+            </tr>
+            <tr class="best">
+              <td>WattScaler Batched Decode (1200 MHz Knee) ★</td>
+              <td class="mono">84.2 W (-50.4%)</td>
+              <td class="mono">1.145 J/tok</td>
+              <td class="mono">0.8734 (+58.2%)</td>
+              <td>4× savings ($168/yr · 292 BTU/hr/GPU)</td>
+            </tr>
+            <tr>
+              <td>4-User Concurrent RAG Storm: WattScaler Dual-Knee</td>
+              <td class="mono">120.9 W (-29.7%)</td>
+              <td class="mono">1,868 J (-18.2%)</td>
+              <td class="mono">0.5481 (+22.3%)</td>
+              <td>3× tighter P95 TTFT vs Static Lock</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div id="reproduce" class="term">
+        <div class="c"># Reproduce on your own NVIDIA GPU + Ollama in 60 seconds (Admin PowerShell / sudo)</div>
+        <div><span class="cmd">git clone</span> https://github.com/chrisu2/WattScaler.git &amp;&amp; cd WattScaler</div>
+        <div><span class="cmd">python</span> wattscaler_proxy.py --sweep-prefill --model llama3.1:8b</div>
+        <div><span class="cmd">python</span> wattscaler_proxy.py --phase-bench --model llama3.1:8b</div>
+        <div><span class="cmd">python</span> wattscaler.py  <span class="c"># Opens live telemetry &amp; ROI dashboard at http://127.0.0.1:8080</span></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="roi" class="soft">
+    <div class="wrap">
+      <div class="sec-head">
+        <div class="sec-eyebrow">Interactive Facility Calculator</div>
+        <h2>Fleet &amp; 15A Circuit ROI</h2>
+        <p>Model annual electricity savings, heat avoided (BTU/hr), and 15A circuit density using verified RTX 5070 numbers (169.8 W Stock → 84.2 W WattScaler).</p>
+      </div>
+      <div class="roi-controls">
+        <div>
+          <label>GPU Count</label>
+          <input id="gpus" type="number" value="8" min="1" style="width:90px" oninput="calc()" />
+          <button class="qbtn" onclick="setG(1)">1</button>
+          <button class="qbtn" onclick="setG(8)">8</button>
+          <button class="qbtn" onclick="setG(64)">64</button>
+          <button class="qbtn" onclick="setG(500)">500</button>
+        </div>
+        <div>
+          <label>Electricity ($/kWh)</label>
+          <input id="rate" type="number" step="0.01" value="0.16" style="width:100px" oninput="calc()" />
+        </div>
+        <div>
+          <label>Cooling PUE</label>
+          <select id="pue" onchange="calc()">
+            <option value="1.0">1.0 (Office / Clinic)</option>
+            <option value="1.4" selected>1.4 (Datacenter Rack)</option>
+          </select>
+        </div>
+      </div>
+      <div class="kpi-grid" style="margin-bottom:0;">
+        <div class="card"><div class="kpi-val" id="o-usd">$1,344/yr</div><div class="kpi-lbl">Annual Electricity Saved</div><div class="kpi-sub">85.6 W saved per GPU</div></div>
+        <div class="card"><div class="kpi-val sky" id="o-btu">2,336 BTU/hr</div><div class="kpi-lbl">Heat Avoided</div><div class="kpi-sub">watts_saved × 3.412</div></div>
+        <div class="card"><div class="kpi-val sky" id="o-circ">17 vs 8</div><div class="kpi-lbl">GPUs / 15A Circuit (GPU-only)</div><div class="kpi-sub">1,440 W safe continuous load</div></div>
+        <div class="card"><div class="kpi-val" id="o-capex">0 drops ($0)</div><div class="kpi-lbl">15A Circuit Drops Saved</div><div class="kpi-sub">Est. $1,200 / dedicated drop</div></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="partner">
+    <div class="wrap">
+      <div class="cta-banner">
+        <div>
+          <div class="pill" style="background:rgba(56,189,248,0.15);color:#38bdf8;">3 Q1 Founding Partner Slots</div>
+          <h2>Turnkey On-Premise AI &amp; v2.0+ Multi-GPU Licensing</h2>
+          <p>
+            Retrofit existing NVIDIA GPUs ($0 HW capex) or deploy direct pass-through OEM nodes with full Dell/Supermicro warranty.
+            Founding Partners get category exclusivity and priority v2.0+ access (Multi-GPU Disaggregation, Predictive XID Failure Guard, AMD ROCm) via Zero-PII hardware telemetry.
+          </p>
+          <div class="cta-row" style="margin-bottom:0;">
+            <a class="btn btn-sky" href="mailto:chris@wattscaler.com?subject=WattScaler%20Founding%20Partner%20Inquiry">Email chris@wattscaler.com</a>
+            <a class="btn btn-outline" style="background:transparent;color:#fff;border-color:#334155;" href="https://github.com/chrisu2/WattScaler/issues/new?labels=commercial-eval&title=Founding+Partner+Inquiry" target="_blank" rel="noopener">Open commercial-eval Issue</a>
+          </div>
+        </div>
+        <div class="cta-box">
+          <div style="font-weight:700;color:#38bdf8;margin-bottom:12px;">Direct Founding Partner Contact</div>
+          <div><strong>Chris Underwood</strong></div>
+          <div class="mono">chris@wattscaler.com</div>
+          <div class="mono">678-857-8090</div>
+          <div style="color:#94a3b8;font-size:12px;margin-top:14px;">Zero-PII Guarantee: WattScaler never reads, logs, or transmits prompts, documents, or business data.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer>
+    <div class="foot-inner">
+      <div>© 2026 WattScaler · PolyForm Noncommercial 1.0.0 (Commercial &amp; OEM Licensing Available)</div>
+      <div><a href="https://wattscaler.com">wattscaler.com</a> · <a href="https://github.com/chrisu2/WattScaler">github.com/chrisu2/WattScaler</a></div>
+    </div>
+  </footer>
+
+  <script>
+    function setG(n){ document.getElementById('gpus').value = n; calc(); }
+    function calc(){
+      const g = Math.max(1, parseFloat(document.getElementById('gpus').value) || 1);
+      const r = Math.max(0.01, parseFloat(document.getElementById('rate').value) || 0.16);
+      const pue = parseFloat(document.getElementById('pue').value) || 1.0;
+      const savedW = 85.6 * g;
+      const usd = (savedW / 1000) * 24 * 365 * r * pue;
+      const btu = savedW * 3.412;
+      const stockCirc = Math.ceil(g / 8);
+      const wsCirc = Math.ceil(g / 17);
+      const savedCirc = Math.max(0, stockCirc - wsCirc);
+      document.getElementById('o-usd').textContent = '$' + Math.round(usd).toLocaleString() + '/yr';
+      document.getElementById('o-btu').textContent = Math.round(btu).toLocaleString() + ' BTU/hr';
+      document.getElementById('o-circ').textContent = '17 vs 8';
+      document.getElementById('o-capex').textContent = savedCirc + ' drops ($' + (savedCirc * 1200).toLocaleString() + ')';
+    }
+    calc();
+  </script>
+</body>
+</html>
